@@ -316,18 +316,25 @@ class JarvisAccessibilityService : AccessibilityService() {
                     AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
                         val typedText = event.text?.joinToString("")?.trim().orEmpty()
                         val viewId = try { event.source?.viewIdResourceName.orEmpty() } catch (_: Throwable) { "" }
+                        val hintOrDesc = try {
+                            val nodeHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                event.source?.hintText?.toString()?.trim().orEmpty()
+                            } else ""
+                            nodeHint.ifBlank { event.contentDescription?.toString()?.trim().orEmpty() }
+                        } catch (_: Throwable) { "" }
+                        val fieldHint = hintOrDesc.ifBlank { viewId }
                         if (typedText.isNotBlank()) {
                             val steps = _recordedDemonstrationSteps.value.toMutableList()
                             val last = steps.lastOrNull()
                             val updatedAction = com.jarvisai.assistant.model.WorkflowAction(
-                                type = com.jarvisai.assistant.model.WorkflowActionType.TYPE_TEXT,
+                                type = com.jarvisai.assistant.model.WorkflowActionType.INPUT_TEXT,
                                 title = "Type '${typedText.take(36)}'",
                                 param1 = typedText,
-                                param2 = viewId
+                                param2 = fieldHint
                             )
                             if (last != null &&
-                                last.type == com.jarvisai.assistant.model.WorkflowActionType.TYPE_TEXT &&
-                                last.param2 == viewId
+                                last.type == com.jarvisai.assistant.model.WorkflowActionType.INPUT_TEXT &&
+                                last.param2 == fieldHint
                             ) {
                                 steps[steps.lastIndex] = updatedAction
                                 _recordedDemonstrationSteps.value = steps
