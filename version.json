@@ -1,11 +1,11 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.202",
-  "version_code": 40202,
-  "tag_name": "v4.0.202",
+  "version_name": "4.0.203",
+  "version_code": 40203,
+  "tag_name": "v4.0.203",
   "channel": "stable",
   "changelog": [
-    "chore(release): build v4.0.202 from v4.0.200"
+    "Cut live voice processing/transcript latency, fix watchdog flicker, and guard false volume trigger"
   ]
 }
