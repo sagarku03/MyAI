@@ -453,11 +453,6 @@ object TaskExecutor {
         if (taskExecutionMutex.isLocked) {
             runCatching { taskExecutionMutex.unlock() }
         }
-        JarvisOverlayHudService.updateAgentStepOnHud(
-            headline = "AGENTRA IDLE",
-            stepDetail = "Ready for command",
-            isBusy = false
-        )
     }
 
     fun isAbortRequested(): Boolean = abortRequested
@@ -473,11 +468,6 @@ object TaskExecutor {
         if (taskExecutionMutex.isLocked) {
             runCatching { taskExecutionMutex.unlock() }
         }
-        JarvisOverlayHudService.updateAgentStepOnHud(
-            headline = "AGENTRA AGENT HALTED",
-            stepDetail = "Stopped by user command",
-            isBusy = false
-        )
     }
 
     /**
@@ -532,11 +522,6 @@ object TaskExecutor {
             }
             JarvisAccessibilityService.openAccessibilitySettings(context)
             WorkingMemoryBlackboard.failActiveTask(a11yMsg)
-            JarvisOverlayHudService.updateAgentStepOnHud(
-                headline = if (isMalfunctioning) "ACCESSIBILITY RESET NEEDED" else "ACCESSIBILITY OFF",
-                stepDetail = if (isMalfunctioning) "Toggle OFF -> ON in Settings" else "Enable Agentra in Android Settings",
-                isBusy = false
-            )
             val gateReport = ActionVerificationEngine.verifySystemControlAction(
                 controlType = "AGENTIC_REACT_GOAL",
                 targetStateDescription = cleanGoal,
@@ -600,11 +585,6 @@ object TaskExecutor {
             WorkingMemoryBlackboard.startTask(
                 rootGoal = cleanGoal,
                 plannedTriples = emptyList()
-            )
-            JarvisOverlayHudService.updateAgentStepOnHud(
-                headline = "AGENT GOAL: ${cleanGoal.take(28)}",
-                stepDetail = "Starting Observe-Think-Act loop...",
-                isBusy = true
             )
 
             var executedActionsCount = 0
@@ -776,11 +756,6 @@ object TaskExecutor {
             // =================================================================
             // c) THINK: Vision-First Multimodality + Set-of-Mark grounded decision
             // =================================================================
-            JarvisOverlayHudService.updateAgentStepOnHud(
-                headline = "STEP $stepIndex/$safeMaxSteps: THINKING",
-                stepDetail = "Analyzing ${beforeSnapshot.elements.size} UI nodes...",
-                isBusy = true
-            )
 
             val deterministicSubscribeDecision = if (testDecisionOverride == null) {
                 tryDeterministicYouTubeSubscribeDecision(cleanGoal, beforeSnapshot, history)
@@ -970,11 +945,6 @@ object TaskExecutor {
                 targetParam = targetDesc
             )
             WorkingMemoryBlackboard.markStepInProgress(stepIndex, decision.reasoning)
-            JarvisOverlayHudService.updateAgentStepOnHud(
-                headline = "STEP $stepIndex/$safeMaxSteps: ${normalizedAction.uppercase()}",
-                stepDetail = targetDesc.take(36),
-                isBusy = true
-            )
 
             val preActSig = JarvisAccessibilityService.getCompactUiSignature()
             val actOutcome = executeSingleAction(
@@ -1145,18 +1115,8 @@ object TaskExecutor {
 
             if (completed) {
                 WorkingMemoryBlackboard.completeActiveTask(spokenHinglish)
-                JarvisOverlayHudService.updateAgentStepOnHud(
-                    headline = "AGENT GOAL COMPLETED",
-                    stepDetail = "$executedActionsCount verified steps",
-                    isBusy = false
-                )
             } else {
                 WorkingMemoryBlackboard.failActiveTask(spokenHinglish)
-                JarvisOverlayHudService.updateAgentStepOnHud(
-                    headline = if (!isA11yEnabled) "ACCESSIBILITY OFF" else "GOAL INCOMPLETE",
-                    stepDetail = spokenHinglish.take(36),
-                    isBusy = false
-                )
             }
 
             val verifiedReport = ActionVerificationEngine.verifySystemControlAction(
@@ -1696,11 +1656,6 @@ object TaskExecutor {
                 val parsed = parseAgentDecisionJson(pair.first)
                 if (parsed != null) {
                     Log.i(TAG, "🌵 Cactus Fast Screen Control ($tierTag) decided '${parsed.action}' in ${pair.second}ms")
-                    JarvisOverlayHudService.updateAgentStepOnHud(
-                        headline = "🌵 CACTUS FAST (${pair.second}ms)",
-                        stepDetail = "$tierTag → ${parsed.action.uppercase()}",
-                        isBusy = true
-                    )
                     return Result.success(parsed)
                 }
             }

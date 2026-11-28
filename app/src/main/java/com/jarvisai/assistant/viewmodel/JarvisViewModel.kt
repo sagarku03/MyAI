@@ -64,12 +64,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import com.jarvisai.assistant.service.JarvisAccessibilityService
 import com.jarvisai.assistant.service.JarvisNotificationListenerService
-import com.jarvisai.assistant.service.JarvisOverlayHudService
 import com.jarvisai.assistant.model.CompanionEmotionMood
 import com.jarvisai.assistant.service.IntentCategory
 import com.jarvisai.assistant.service.IntentRouter
 import com.jarvisai.assistant.service.OfflineWakeWordManager
-import com.jarvisai.assistant.service.OverlayHudState
 import com.jarvisai.assistant.service.ProactiveCompanionEngine
 import com.jarvisai.assistant.service.TaskExecutor
 import com.jarvisai.assistant.service.WorkflowEngine
@@ -884,7 +882,6 @@ class JarvisViewModel(
     val isAgenticLoopRunning: StateFlow<Boolean> = phoneActionManager.agenticEngine.isAgenticLoopRunning
     val activeFormSession: StateFlow<FormFillSessionState?> = phoneActionManager.agenticEngine.activeFormSession
     val lastScratchpadResult: StateFlow<CrossAppScratchpadResult?> = phoneActionManager.agenticEngine.lastScratchpadResult
-    val overlayHudState: StateFlow<OverlayHudState> = JarvisOverlayHudService.hudState
     val activeReplyables: StateFlow<List<CachedNotificationReplyAction>> = JarvisNotificationListenerService.activeReplyablesFlow
     val isRecordingDemonstration: StateFlow<Boolean> = JarvisAccessibilityService.isRecordingDemonstration
     val recordedDemonstrationSteps: StateFlow<List<WorkflowAction>> = JarvisAccessibilityService.recordedDemonstrationSteps
@@ -895,6 +892,7 @@ class JarvisViewModel(
 
     init {
         com.jarvisai.assistant.cactus.CactusNativeRuntime.initialize(appContext)
+        com.jarvisai.assistant.service.HermesConsciousnessVault.ensureInitialized(appContext)
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val initialSettings = preferencesRepository.getCurrentSettings()
@@ -2142,11 +2140,6 @@ class JarvisViewModel(
                 TaskExecutor.defaultModelIdProvider = { targetScreenModel }
 
                 _streamingPartialResponse.value = "⚡ Autonomous Operator initializing for goal: \"$resolvedExecutablePrompt\"..."
-                JarvisOverlayHudService.updateAgentStepOnHud(
-                    headline = "AGENT GOAL: ${resolvedExecutablePrompt.take(28)}",
-                    stepDetail = "Initializing Observe-Think-Act loop...",
-                    isBusy = true
-                )
 
                 val autonomousResult = try {
                     TaskExecutor.executeTask(
@@ -2169,11 +2162,6 @@ class JarvisViewModel(
                                         appendLine("• Step ${step.stepNumber} [${step.phase}/${step.actionName}]: ${step.targetDescription} ($icon ${step.summary})")
                                     }
                                 }.trim()
-                                JarvisOverlayHudService.updateAgentStepOnHud(
-                                    headline = "STEP ${latest.stepNumber}: ${latest.actionName}",
-                                    stepDetail = latestLine,
-                                    isBusy = true
-                                )
                             }
                         }
                     )
@@ -2824,11 +2812,60 @@ class JarvisViewModel(
                         }
                     }
                 }
+
+                com.jarvisai.assistant.model.LLMProvider.OLLAMA_LOCAL -> {
+                    _chatAssistantStatus.value = AssistantStatus.THINKING
+                    updateSessionLiveState(sessionId) {
+                        it.copy(toolCalls = emptyList(), thought = "🦙 Querying Local Ollama Server...")
+                    }
+                    val resolvedOllamaPrompt = cognitiveBundle.resolvedUtterance.ifBlank { effectivePrompt }
+                    val ollamaSystemPrompt = buildCompactCactusSystemPrompt(
+                        settings = settings,
+                        activeGoal = cognitiveBundle.workingMemorySnapshot.rootGoal,
+                        relevantMemories = relevantMemories,
+                        userPrompt = resolvedOllamaPrompt
+                    )
+                    val cfg = com.jarvisai.assistant.service.OllamaLocalLlmBridge.loadSavedConfig(appContext)
+                    val ollamaRes = com.jarvisai.assistant.service.OllamaLocalLlmBridge.chatWithLocalOrOpenAiLlm(
+                        context = appContext,
+                        prompt = resolvedOllamaPrompt,
+                        systemInstruction = ollamaSystemPrompt
+                    )
+                    if (ollamaRes.success && ollamaRes.replyText.isNotBlank()) {
+                        finalReply = ollamaRes.replyText
+                        actualModelUsed = "ollama:${ollamaRes.modelUsed}"
+                        completedThoughtDurationMs = ollamaRes.latencyMs
+                        if (shouldSpeakReply) {
+                            ttsManager.feedStreamingAccumulatedText(ollamaRes.replyText)
+                        }
+                        if (!shouldSpeakReply) {
+                            updateSessionLiveState(sessionId) {
+                                it.copy(streamingPartial = null, thought = null, toolCalls = emptyList())
+                            }
+                        }
+                    } else {
+                        errorText = ollamaRes.replyText.ifBlank {
+                            "Local Ollama server (${cfg.endpointUrl}) reachable nahi hai."
+                        }
+                        updateSessionLiveState(sessionId) {
+                            it.copy(streamingPartial = null, thought = null, toolCalls = emptyList())
+                        }
+                    }
+                }
             }
 
             val completedText = finalReply
             if (!completedText.isNullOrBlank()) {
                 ConversationContextManager.recordAssistantResponse(completedText)
+                if (settings.memoryEnabled) {
+                    runCatching {
+                        com.jarvisai.assistant.service.HermesConsciousnessVault.evolveFromConversation(
+                            context = appContext,
+                            userMessage = cleanPrompt,
+                            assistantReply = completedText
+                        )
+                    }
+                }
                 cognitiveOrchestrator.recordInteractionEpisode(
                     userUtterance = cleanPrompt,
                     assistantReply = completedText,
@@ -2913,6 +2950,8 @@ class JarvisViewModel(
                         "Cactus On-Device Engine active nahi hai. Settings → Cactus On-Device AI me Qwen3 / Gemma3 / Needle3 download karein."
                     com.jarvisai.assistant.model.LLMProvider.GEMINI_API ->
                         "Connection mein problem aa rahi hai. Gemini se response nahi mila."
+                    com.jarvisai.assistant.model.LLMProvider.OLLAMA_LOCAL ->
+                        "Local Ollama server active nahi hai. Api Settings ya Command Deck mein Ollama endpoint check karein."
                 }
                 val err = errorText ?: defaultErr
                 if (_currentSessionId.value == sessionId) {
@@ -3897,7 +3936,10 @@ class JarvisViewModel(
     }
 
     fun updateFloatingOverlayEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferencesRepository.updateFloatingOverlayEnabled(enabled) }
+        viewModelScope.launch {
+            preferencesRepository.updateFloatingOverlayEnabled(enabled)
+            com.jarvisai.assistant.service.LiveVoiceSessionBridge.setFloatingOverlayEnabled(enabled)
+        }
     }
 
     fun updateThemeMode(themeMode: JarvisThemeMode) {
@@ -5266,18 +5308,6 @@ class JarvisViewModel(
             )
             ttsManager.speak(outcome.spokenHinglishResponse)
         }
-    }
-
-    fun toggleFloatingCyberHud(enable: Boolean) {
-        viewModelScope.launch {
-            preferencesRepository.updateFloatingOverlayEnabled(enable)
-            val hudRes = JarvisOverlayHudService.setOverlayEnabled(appContext, enable)
-            _phoneControlFeedback.value = ActionResult(hudRes.executed, hudRes.spokenHinglishSummary)
-        }
-    }
-
-    fun openOverlayPermissionSettings() {
-        JarvisOverlayHudService.openOverlayPermissionSettings(appContext)
     }
 
     fun sendBackgroundNotificationReply(senderOrAppQuery: String, replyText: String) {

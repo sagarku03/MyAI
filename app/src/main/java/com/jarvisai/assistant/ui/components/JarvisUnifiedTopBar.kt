@@ -27,9 +27,10 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.AddComment
@@ -85,7 +86,8 @@ fun JarvisUnifiedTopBar(
     onOpenFolderManager: () -> Unit = {},
     onTerminalClick: () -> Unit = {},
     onIdeClick: () -> Unit = {},
-    onOverlayHudClick: () -> Unit = {}
+    onNavigateToDashboardDeck: () -> Unit = {},
+    onNavigateToAgentHub: () -> Unit = {}
 ) {
     val themeColors = com.example.ui.theme.JarvisTheme.colors
     var showProjectMenu by remember { mutableStateOf(false) }
@@ -411,6 +413,38 @@ fun JarvisUnifiedTopBar(
                             onClick = {
                                 showProjectMenu = false
                                 onTerminalClick()
+                            }
+                        )
+
+                        DropdownMenuItem(
+                            text = { Text("Command Deck", color = themeColors.textPrimary, fontSize = 13.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Dashboard,
+                                    contentDescription = null,
+                                    tint = themeColors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showProjectMenu = false
+                                onNavigateToDashboardDeck()
+                            }
+                        )
+
+                        DropdownMenuItem(
+                            text = { Text("Agent Studio Hub", color = themeColors.textPrimary, fontSize = 13.sp) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Hub,
+                                    contentDescription = null,
+                                    tint = themeColors.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                showProjectMenu = false
+                                onNavigateToAgentHub()
                             }
                         )
 

@@ -10,7 +10,6 @@ import com.jarvisai.assistant.data.repository.JarvisRepository
 import com.jarvisai.assistant.service.CognitiveMemoryOrchestrator
 import com.jarvisai.assistant.service.GeminiLiveVoiceManager
 import com.jarvisai.assistant.service.JarvisAccessibilityService
-import com.jarvisai.assistant.service.JarvisOverlayHudService
 import com.jarvisai.assistant.service.WorkingMemoryBlackboard
 import com.jarvisai.assistant.terminal.LocalTerminalBridge
 import com.jarvisai.assistant.terminal.WorkspaceSyncManager
@@ -98,19 +97,9 @@ class SuperJarvisOrchestrator private constructor(private val context: Context) 
                     val progressTicker = "${activeTask.agentType.uppercase()}: ${activeTask.prompt.take(28)} (${activeTask.progressStep}/${activeTask.totalSteps})"
                     _orchestratorState.value = "AGENT BUSY: $progressTicker"
                     _activeVoiceIntent.value = progressTicker
-                    JarvisOverlayHudService.updateAgentProgress(
-                        isBusy = true,
-                        headline = "AGENT AT WORK",
-                        detail = progressTicker
-                    )
                 } else {
                     _orchestratorState.value = "AGENTRA STANDBY"
                     _activeVoiceIntent.value = "Idle"
-                    JarvisOverlayHudService.updateAgentProgress(
-                        isBusy = false,
-                        headline = "AGENTRA ONLINE",
-                        detail = "Tap orb or speak 'Hey Agentra'"
-                    )
                 }
             }
         }

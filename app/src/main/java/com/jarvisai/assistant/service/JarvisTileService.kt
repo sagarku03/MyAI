@@ -11,7 +11,7 @@ import com.example.MainActivity
 /**
  * JarvisTileService — Android Quick Settings Tile.
  * Placed inside Android status bar swipe-down tile menu.
- * Enables 1-tap Jarvis summon, floating Arc Reactor overlay toggling, or Sora IDE launch.
+ * Enables 1-tap Agentra summon and Live Voice wake from Quick Settings.
  */
 @RequiresApi(Build.VERSION_CODES.N)
 class JarvisTileService : TileService() {
@@ -29,45 +29,31 @@ class JarvisTileService : TileService() {
         super.onClick()
         Log.i(TAG, "Quick Settings Jarvis Tile Clicked.")
 
-        val isOverlayActive = JarvisOverlayHudService.hudState.value.isOverlayActive
-        if (!isOverlayActive) {
-            if (JarvisOverlayHudService.canDrawOverlays(this)) {
-                val intent = Intent(this, JarvisOverlayHudService::class.java).apply {
-                    action = JarvisOverlayHudService.ACTION_SHOW_HUD
-                }
-                startService(intent)
-            } else {
-                val mainIntent = Intent(this, MainActivity::class.java).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                }
-                startActivityAndCollapse(mainIntent)
-            }
-        } else {
-            val mainIntent = Intent(this, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivityAndCollapse(mainIntent)
+        LiveVoiceForegroundService.wakeSessionIfNeeded(this)
+        val mainIntent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
+        startActivityAndCollapse(mainIntent)
 
         updateTileState()
     }
 
     private fun updateTileState() {
         val tile = qsTile ?: return
-        val isOverlayActive = JarvisOverlayHudService.hudState.value.isOverlayActive
-        val isAgentBusy = JarvisOverlayHudService.hudState.value.isAgentBusy
+        val isSessionActive = LiveVoiceSessionBridge.isSessionActive.value
+        val isWakeActive = LiveVoiceSessionBridge.isWakeWordListening.value
 
-        if (isAgentBusy) {
+        if (isSessionActive) {
             tile.state = Tile.STATE_ACTIVE
-            tile.label = "Agentra (Busy)"
+            tile.label = "Agentra (Live)"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                tile.subtitle = "Coding Agent Active"
+                tile.subtitle = LiveVoiceSessionBridge.liveStatusLabel.value
             }
-        } else if (isOverlayActive) {
+        } else if (isWakeActive) {
             tile.state = Tile.STATE_ACTIVE
             tile.label = "Agentra (Online)"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                tile.subtitle = "HUD Active"
+                tile.subtitle = "Wake Word Active"
             }
         } else {
             tile.state = Tile.STATE_INACTIVE

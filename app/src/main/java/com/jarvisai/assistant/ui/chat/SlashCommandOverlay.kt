@@ -91,7 +91,6 @@ fun SlashCommandOverlay(
             SlashCommandItem("/skills", "List active agent tools and skills", Icons.Default.AutoAwesome, "Workspace"),
             SlashCommandItem("/model", "Switch active AI model or quota", Icons.Default.Psychology, "Session"),
             SlashCommandItem("/antigravity", "Manage Google Antigravity OAuth session", Icons.Default.Cloud, "Session"),
-            SlashCommandItem("/bubble", "Toggle floating overlay ChatHead", Icons.Default.PictureInPictureAlt, "Workspace"),
             SlashCommandItem("/git", "Check git status and active branch", Icons.Default.Commit, "Workspace")
         )
     }

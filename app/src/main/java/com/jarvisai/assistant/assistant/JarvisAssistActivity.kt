@@ -8,7 +8,6 @@ import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import com.example.MainActivity
-import com.jarvisai.assistant.service.JarvisOverlayHudService
 import com.jarvisai.assistant.service.LiveVoiceForegroundService
 import com.jarvisai.assistant.service.OfflineWakeWordManager
 

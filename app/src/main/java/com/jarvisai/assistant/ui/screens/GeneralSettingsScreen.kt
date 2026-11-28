@@ -188,7 +188,6 @@ fun GeneralSettingsScreen(
     onUpdateVoiceSpeed: (Float) -> Unit,
     onUpdateVoicePitch: (Float) -> Unit,
     onUpdateAutoSpeakChat: (Boolean) -> Unit,
-    onUpdateFloatingOverlay: (Boolean) -> Unit,
     onUpdateThemeMode: (JarvisThemeMode) -> Unit,
     onUpdateThemePalette: (ThemePalette) -> Unit = {},
     onUpdateThemeDisplayMode: (ThemeDisplayMode) -> Unit = {},
@@ -1170,21 +1169,7 @@ fun GeneralSettingsScreen(
 
                     IosGroupDivider()
 
-                    // Row 2: Floating Overlay Bubble & Background Service
-                    IosGroupedToggleRow(
-                        icon = Icons.Default.Tune,
-                        iconBadgeColor = AccentSkyCyan,
-                        title = "Floating Overlay Bubble & Cyber HUD",
-                        subtitle = "Show live agent step progress pill over other apps",
-                        checked = settings.floatingOverlayEnabled,
-                        switchAccent = AccentSkyCyan,
-                        onCheckedChange = onUpdateFloatingOverlay,
-                        switchTestTag = "switch_floating_overlay"
-                    )
-
-                    IosGroupDivider()
-
-                    // Row 3: Self-Healing Loop, ReAct Steps & Vision Speed
+                    // Row 2: Self-Healing Loop, ReAct Steps & Vision Speed
                     IosGroupedSettingRow(
                         icon = Icons.Default.AutoMode,
                         iconBadgeColor = AccentChampagneGold,

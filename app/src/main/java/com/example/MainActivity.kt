@@ -51,9 +51,10 @@ class MainActivity : ComponentActivity() {
         com.jarvisai.assistant.voice.agy.VoiceCallLauncher.publishShortcut(applicationContext)
 
         runCatching {
-            stopService(Intent(this, com.jarvisai.assistant.service.JarvisOverlayHudService::class.java))
-            com.jarvisai.assistant.service.JarvisOverlayHudService.setOverlayEnabled(applicationContext, false)
-        }
+            com.jarvisai.assistant.service.HermesConsciousnessVault.ensureInitialized(applicationContext)
+            com.jarvisai.assistant.service.ChargingTelemetryManager.register(applicationContext)
+            com.jarvisai.assistant.service.ClawbotTelegramGateway.autoStartIfEnabled(applicationContext)
+        }.onFailure { Log.w(TAG, "Core subsystem warmup error: ${it.message}") }
 
         runCatching {
             com.jarvisai.assistant.service.TaskExecutor.emergencyHaltAndReset()

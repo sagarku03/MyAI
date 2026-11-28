@@ -44,10 +44,14 @@ object HermesConsciousnessVault {
     private const val FILE_AGENT = "AGENT.md"
     private const val FILE_MACROS = "SKILL_MACROS.json"
 
+    @Volatile
+    private var cachedAppContext: Context? = null
+
     private val _snapshot = MutableStateFlow(ConsciousnessVaultSnapshot())
     val snapshot: StateFlow<ConsciousnessVaultSnapshot> = _snapshot.asStateFlow()
 
     private fun getVaultDir(context: Context): File {
+        cachedAppContext = context.applicationContext
         return File(context.applicationContext.filesDir, DIR_NAME).apply { mkdirs() }
     }
 
@@ -148,11 +152,55 @@ object HermesConsciousnessVault {
     }
 
     /**
+     * Automatically distills stable user facts/preferences from natural conversation turns into USER.md.
+     */
+    fun evolveFromConversation(
+        context: Context,
+        userMessage: String,
+        assistantReply: String = ""
+    ) {
+        val clean = userMessage.trim()
+        if (clean.length < 6) return
+        val lower = clean.lowercase(Locale.US)
+        val candidateNotes = mutableListOf<String>()
+
+        Regex("(?i)\\b(?:my name is|mera naam|i am called)\\s+([a-zA-Z][a-zA-Z ]{1,24})").find(clean)?.let {
+            val name = it.groupValues[1].trim().split(Regex("\\s+(?:is|hai|hun|hoon)\\b", RegexOption.IGNORE_CASE))[0].trim()
+            if (name.length >= 2) candidateNotes.add("Operator Name: $name")
+        }
+        Regex("(?i)\\b(?:i live in|main|mein)\\s+([a-zA-Z]{3,24})\\s+(?:mein rehta|rehta|rehti|city)\\b").find(clean)?.let {
+            candidateNotes.add("Location/City: ${it.groupValues[1].trim()}")
+        }
+        Regex("(?i)\\b(?:my favorite|meri pasand|i prefer|mujhe pasand)\\s+(?:is|hai)?\\s*([^.!?\n]{3,50})").find(clean)?.let {
+            val pref = it.groupValues[1].trim()
+            if (pref.length >= 3) candidateNotes.add("Preference: $pref")
+        }
+        if (lower.contains("hindi me") || lower.contains("hindi mein")) {
+            candidateNotes.add("Language Style: Prefers Hindi/Hinglish responses")
+        } else if (lower.contains("speak in english") || lower.contains("english mein")) {
+            candidateNotes.add("Language Style: Prefers English responses")
+        }
+
+        if (candidateNotes.isEmpty()) return
+        val existingUserMd = ensureInitialized(context).userMarkdown
+        candidateNotes.distinct().forEach { note ->
+            val needle = note.substringAfter(":").trim()
+            if (needle.isNotBlank() && !existingUserMd.contains(needle, ignoreCase = true)) {
+                updateMarkdownFile(context, targetDocument = "USER", content = note, appendMode = true)
+            }
+        }
+        if (assistantReply.contains("Distilled Macro", ignoreCase = true)) {
+            ensureInitialized(context)
+        }
+    }
+
+    /**
      * Builds the compact Consciousness Prompt Block injected into Gemini Live and Text Chat.
      */
     fun buildConsciousnessPromptBlock(context: Context? = null): String {
-        val snap = if (context != null && _snapshot.value.soulMarkdown.isBlank()) {
-            ensureInitialized(context)
+        val effectiveCtx = context ?: cachedAppContext
+        val snap = if (effectiveCtx != null && _snapshot.value.soulMarkdown.isBlank()) {
+            ensureInitialized(effectiveCtx)
         } else {
             _snapshot.value
         }
@@ -243,7 +291,7 @@ object HermesConsciousnessVault {
         # USER.md — Evolving Operator Dossier
         - **Role:** Primary Operator & System Architect.
         - **Preferred Language:** Hinglish (Hindi + English blend).
-        - **Active Superpowers:** 1s Live Screen Vision, Autonomous Accessibility Touch Operator, Air Gestures, ADS-B Radar, and Sentry Mode.
+        - **Active Superpowers:** 1s Live Screen Vision, Autonomous Accessibility Touch Operator, Air Gestures, and ADS-B Radar.
     """.trimIndent()
 
     val DEFAULT_AGENT_MD = """

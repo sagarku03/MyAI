@@ -17,7 +17,6 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.jarvisai.assistant.adb.AdbConnectManager
 import com.jarvisai.assistant.security.SecureApiKeyManager
-import com.jarvisai.assistant.service.AutomationAccessibilityService
 import com.jarvisai.assistant.service.JarvisAccessibilityService
 import com.jarvisai.assistant.service.LiveAgentToolExecutor
 import com.jarvisai.assistant.service.ToolRegistry
@@ -53,7 +52,6 @@ object AndroidDeviceMcpBridge {
 
     private fun resolveContext(): Context? =
         appContext ?: JarvisAccessibilityService.instance?.applicationContext
-            ?: AutomationAccessibilityService.instance?.applicationContext
 
     private fun createLiveExecutor(ctx: Context): LiveAgentToolExecutor {
         val keyManager = SecureApiKeyManager(ctx)
@@ -332,7 +330,7 @@ object AndroidDeviceMcpBridge {
                     JSONObject()
                 )
                 val dm = ctx.resources.displayMetrics
-                val a11yRunning = JarvisAccessibilityService.instance != null || AutomationAccessibilityService.instance != null
+                val a11yRunning = JarvisAccessibilityService.instance != null
                 val a11yEnabled = JarvisAccessibilityService.isAccessibilityEnabled(ctx)
                 val a11yMalfunctioning = JarvisAccessibilityService.isAccessibilityMalfunctioning(ctx)
                 val adbState = AdbConnectManager.deviceState.value
@@ -679,7 +677,6 @@ object AndroidDeviceMcpBridge {
 
     private fun hasAccessibilityControl(ctx: Context): Boolean =
         JarvisAccessibilityService.instance != null ||
-            AutomationAccessibilityService.instance != null ||
             JarvisAccessibilityService.isAccessibilityEnabled(ctx)
 
     private fun isAdbAvailable(): Boolean = AdbConnectManager.deviceState.value.isConnected
@@ -729,11 +726,6 @@ object AndroidDeviceMcpBridge {
         if (JarvisAccessibilityService.instance != null) {
             rawBitmap = runCatching {
                 JarvisAccessibilityService.captureScreenshotSuspend(allowCachedWithinInterval = false)
-            }.getOrNull()
-        }
-        if (rawBitmap == null && AutomationAccessibilityService.instance != null) {
-            rawBitmap = runCatching {
-                AutomationAccessibilityService.instance?.captureScreenshot()
             }.getOrNull()
         }
         if (rawBitmap == null && isAdbAvailable()) {

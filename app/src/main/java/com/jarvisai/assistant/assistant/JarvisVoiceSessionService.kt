@@ -14,7 +14,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.compose.ui.platform.ComposeView
-import com.jarvisai.assistant.service.JarvisOverlayHudService
 import com.jarvisai.assistant.service.LiveVoiceForegroundService
 
 class JarvisVoiceSessionService : VoiceInteractionSessionService() {

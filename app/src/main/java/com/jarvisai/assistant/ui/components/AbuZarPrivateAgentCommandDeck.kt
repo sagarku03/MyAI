@@ -54,7 +54,6 @@ import com.jarvisai.assistant.service.HermesConsciousnessVault
 import com.jarvisai.assistant.service.Hologram3DEngine
 import com.jarvisai.assistant.service.OllamaLocalLlmBridge
 import com.jarvisai.assistant.service.ProximityAirGestureManager
-import com.jarvisai.assistant.watchman.JarvisWatchmanManager
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -83,7 +82,6 @@ fun AbuZarPrivateAgentCommandDeck(
     val activeHudMode by ProceduralHudModeState.currentMode.collectAsState()
     val gyro by Hologram3DEngine.orientation.collectAsState()
     val airGestureState by ProximityAirGestureManager.state.collectAsState()
-    val sentryState by JarvisWatchmanManager.sentryState.collectAsState()
     val radarSnapshot by AdsBAirspaceRadarManager.radarSnapshot.collectAsState()
     val consciousnessSnap by HermesConsciousnessVault.snapshot.collectAsState()
     val ollamaConfig by OllamaLocalLlmBridge.config.collectAsState()
@@ -134,7 +132,7 @@ fun AbuZarPrivateAgentCommandDeck(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "3D Bust Hologram • Air Gestures • ADS-B Radar • Sentry • SOUL.md",
+                    text = "3D Bust Hologram • Air Gestures • ADS-B Radar • Cyber Sentry • SOUL.md",
                     style = MaterialTheme.typography.labelSmall,
                     color = themeColors.textSecondary,
                     fontWeight = FontWeight.Normal
@@ -206,7 +204,7 @@ fun AbuZarPrivateAgentCommandDeck(
             }
         }
 
-        // 2. ZERO-TOUCH PROXIMITY AIR GESTURES & ARMED ACCELEROMETER SENTRY MODE ROW
+        // 2. ZERO-TOUCH PROXIMITY AIR GESTURES ROW
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -214,7 +212,7 @@ fun AbuZarPrivateAgentCommandDeck(
             // Air Gestures Toggle Pill
             Box(
                 modifier = Modifier
-                    .weight(1f)
+                    .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(
                         if (airGestureState.isEnabled) themeColors.statusEmerald.copy(alpha = 0.14f)
@@ -241,42 +239,6 @@ fun AbuZarPrivateAgentCommandDeck(
                     Text(
                         text = "Wave • 2x Vision • Hover (${airGestureState.totalGesturesDetected})",
                         color = if (airGestureState.isEnabled) themeColors.statusEmerald else themeColors.textSecondary,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Normal
-                    )
-                }
-            }
-
-            // Armed Accelerometer Sentry Mode Pill
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(
-                        if (sentryState.isArmed) themeColors.statusRoseRed.copy(alpha = 0.16f)
-                        else themeColors.surfacePill
-                    )
-                    .border(
-                        1.dp,
-                        if (sentryState.isArmed) themeColors.statusRoseRed else themeColors.border,
-                        RoundedCornerShape(10.dp)
-                    )
-                    .clickable {
-                        JarvisWatchmanManager.setSentryModeArmed(context, !sentryState.isArmed)
-                    }
-                    .padding(12.dp)
-                    .testTag("btn_toggle_sentry_mode")
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = if (sentryState.isArmed) "Sentry: ARMED" else "Desk Sentry: OFF",
-                        color = themeColors.textPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = if (sentryState.isArmed) "Motion -> Photo + Siren" else "Tap to arm anti-theft",
-                        color = if (sentryState.isArmed) themeColors.statusAmber else themeColors.textSecondary,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Normal
                     )

@@ -8,8 +8,12 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import com.jarvisai.assistant.model.ProceduralHudMode
+import com.jarvisai.assistant.model.isRobolectricTestEnvironment
 import com.jarvisai.assistant.ui.components.ProceduralHudModeState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,7 +21,9 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.FileReader
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
 
 data class AppPermissionRiskItem(
     val appName: String,
@@ -34,7 +40,8 @@ data class CyberSentryAuditReport(
     val highRiskAppsCount: Int,
     val highRiskApps: List<AppPermissionRiskItem>,
     val securityScorePercent: Int,
-    val spokenHinglishSummary: String
+    val spokenHinglishSummary: String,
+    val openRiskyPorts: List<String> = emptyList()
 )
 
 /**
@@ -75,17 +82,31 @@ object CyberSecuritySentry {
 
         val dnsList = linkProps?.dnsServers?.mapNotNull { it.hostAddress }.orEmpty()
         val localIp = resolveLocalIpv4Address()
-        val arpPeers = countArpCachePeers()
+        val arpHosts = readArpCachePeerIps()
+        val arpPeers = arpHosts.size.coerceAtLeast(1)
+        val openPorts = if (isRobolectricTestEnvironment() || transport == "OFFLINE") {
+            emptyList()
+        } else {
+            probeCommonLanPorts(arpHosts, localIp)
+        }
 
         val riskyApps = auditHighRiskThirdPartyApps(context)
         var score = 88
         if (isVpn) score += 8
         if (riskyApps.size > 12) score -= 10
+        if (openPorts.any { it.endsWith(":23") || it.endsWith(":21") || it.endsWith(":554") }) {
+            score -= 8
+        }
         val finalScore = score.coerceIn(50, 100)
 
+        val portNote = if (openPorts.isNotEmpty()) {
+            " Open LAN ports detected: ${openPorts.take(5).joinToString(", ")}."
+        } else {
+            " No exposed telnet/RTSP/FTP LAN ports detected."
+        }
         val spoken = "Boss, Cyber Security Sentry Audit complete: Security Score $finalScore%. " +
             "Local IP $localIp ($transport), VPN tunnel ${if (isVpn) "ACTIVE" else "INACTIVE"}, " +
-            "aur ${riskyApps.size} installed apps ke paas Camera/Mic/Location permissions hain."
+            "LAN peers $arpPeers,$portNote aur ${riskyApps.size} installed apps ke paas Camera/Mic/Location permissions hain."
 
         val report = CyberSentryAuditReport(
             localIpv4Address = localIp,
@@ -96,10 +117,57 @@ object CyberSecuritySentry {
             highRiskAppsCount = riskyApps.size,
             highRiskApps = riskyApps.take(15),
             securityScorePercent = finalScore,
-            spokenHinglishSummary = spoken
+            spokenHinglishSummary = spoken,
+            openRiskyPorts = openPorts
         )
         _latestAuditReport.value = report
         report
+    }
+
+    private fun readArpCachePeerIps(): List<String> {
+        return try {
+            val hosts = mutableListOf<String>()
+            BufferedReader(FileReader("/proc/net/arp")).use { reader ->
+                reader.readLine() // skip header
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    val clean = line?.trim().orEmpty()
+                    if (clean.isNotBlank()) {
+                        val ip = clean.split(Regex("\\s+")).firstOrNull().orEmpty()
+                        if (ip.isNotBlank() && ip != "0.0.0.0") hosts.add(ip)
+                    }
+                }
+            }
+            hosts.distinct()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun probeCommonLanPorts(arpHosts: List<String>, localIp: String): List<String> = coroutineScope {
+        val gatewayCandidate = localIp.substringBeforeLast('.', "")
+            .takeIf { it.isNotBlank() && it != "127.0.0" }
+            ?.let { "$it.1" }
+        val targets = (arpHosts + listOfNotNull(gatewayCandidate))
+            .filter { it.isNotBlank() && it != localIp && !it.startsWith("127.") }
+            .distinct()
+            .take(6)
+        if (targets.isEmpty()) return@coroutineScope emptyList()
+
+        val commonPorts = listOf(21, 22, 23, 80, 443, 554, 8080)
+        targets.flatMap { host ->
+            commonPorts.map { port ->
+                async(Dispatchers.IO) {
+                    val reachable = runCatching {
+                        Socket().use { sock ->
+                            sock.connect(InetSocketAddress(host, port), 220)
+                            true
+                        }
+                    }.getOrDefault(false)
+                    if (reachable) "$host:$port" else null
+                }
+            }
+        }.awaitAll().filterNotNull()
     }
 
     private fun resolveLocalIpv4Address(): String {
@@ -116,21 +184,6 @@ object CyberSecuritySentry {
             "127.0.0.1"
         } catch (_: Exception) {
             "127.0.0.1"
-        }
-    }
-
-    private fun countArpCachePeers(): Int {
-        return try {
-            var count = 0
-            BufferedReader(FileReader("/proc/net/arp")).use { reader ->
-                var line = reader.readLine() // skip header
-                while (reader.readLine().also { line = it } != null) {
-                    if (!line.isNullOrBlank()) count++
-                }
-            }
-            count.coerceAtLeast(1)
-        } catch (_: Exception) {
-            1
         }
     }
 

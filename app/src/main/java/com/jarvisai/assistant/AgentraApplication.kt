@@ -3,6 +3,8 @@ package com.jarvisai.assistant
 import android.app.Application
 import com.jarvisai.assistant.crash.CrashHandler
 import com.jarvisai.assistant.data.ssh.SshSessionFactory
+import com.jarvisai.assistant.service.ChargingTelemetryManager
+import com.jarvisai.assistant.service.HermesConsciousnessVault
 
 /**
  * Custom Application entry point installing the process-isolated [CrashHandler]
@@ -17,5 +19,9 @@ class AgentraApplication : Application() {
             return
         }
         SshSessionFactory.init(this)
+        runCatching {
+            HermesConsciousnessVault.ensureInitialized(this)
+            ChargingTelemetryManager.register(this)
+        }
     }
 }

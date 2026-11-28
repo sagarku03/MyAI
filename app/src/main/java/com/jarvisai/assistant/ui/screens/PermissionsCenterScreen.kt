@@ -38,6 +38,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Call
@@ -92,7 +93,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.MainActivity
-import com.jarvisai.assistant.service.AutomationAccessibilityService
+import com.jarvisai.assistant.service.ChronosFocusGuardian
 import com.jarvisai.assistant.service.JarvisAccessibilityService
 import com.jarvisai.assistant.service.LiveVoiceForegroundService
 import com.jarvisai.assistant.termux.JarvisTermuxBridge
@@ -103,11 +104,11 @@ private data class AppPermissionSnapshot(
     val cameraGranted: Boolean,
     val accessibilityTouchGranted: Boolean,
     val accessibilityTouchMalfunctioning: Boolean,
-    val automationAccessibilityGranted: Boolean,
     val overlayGranted: Boolean,
     val notificationListenerGranted: Boolean,
     val allFilesGranted: Boolean,
     val batteryUnrestricted: Boolean,
+    val usageAccessGranted: Boolean,
     val contactsGranted: Boolean,
     val phoneGranted: Boolean,
     val locationGranted: Boolean,
@@ -130,7 +131,6 @@ private fun readPermissionSnapshot(context: Context): AppPermissionSnapshot {
     val a11yTouch = JarvisAccessibilityService.isConnectedFlow.value ||
         JarvisAccessibilityService.isAccessibilityEnabled(context)
     val a11yBroken = !a11yTouch && JarvisAccessibilityService.isAccessibilityMalfunctioning(context)
-    val autoA11y = a11yTouch || AutomationAccessibilityService.instance != null
     val overlay = LiveVoiceForegroundService.canDrawOverlays(context)
     val notifListener = runCatching {
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
@@ -142,6 +142,7 @@ private fun readPermissionSnapshot(context: Context): AppPermissionSnapshot {
     }
     val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
     val battery = powerManager?.isIgnoringBatteryOptimizations(context.packageName) ?: true
+    val usageAccess = ChronosFocusGuardian.hasUsageStatsPermission(context)
     val contacts = hasPerm(Manifest.permission.READ_CONTACTS)
     val phone = hasPerm(Manifest.permission.CALL_PHONE) && hasPerm(Manifest.permission.READ_PHONE_STATE)
     val location = hasPerm(Manifest.permission.ACCESS_FINE_LOCATION) ||
@@ -167,11 +168,11 @@ private fun readPermissionSnapshot(context: Context): AppPermissionSnapshot {
         cameraGranted = camera,
         accessibilityTouchGranted = a11yTouch,
         accessibilityTouchMalfunctioning = a11yBroken,
-        automationAccessibilityGranted = autoA11y,
         overlayGranted = overlay,
         notificationListenerGranted = notifListener,
         allFilesGranted = allFiles,
         batteryUnrestricted = battery,
+        usageAccessGranted = usageAccess,
         contactsGranted = contacts,
         phoneGranted = phone,
         locationGranted = location,
@@ -285,6 +286,7 @@ fun PermissionsCenterScreen(
         snapshot.notificationListenerGranted,
         snapshot.allFilesGranted,
         snapshot.batteryUnrestricted,
+        snapshot.usageAccessGranted,
         snapshot.contactsGranted,
         snapshot.phoneGranted,
         snapshot.locationGranted,
@@ -536,7 +538,7 @@ fun PermissionsCenterScreen(
                         icon = Icons.Default.PictureInPictureAlt,
                         accentColor = Color(0xFF8B5CF6),
                         title = "Display Over Other Apps",
-                        description = "Show floating call bubble & cyber HUD across apps",
+                        description = "Show active Live Voice call controls when Agentra is in background",
                         isGranted = snapshot.overlayGranted,
                         actionLabel = if (snapshot.overlayGranted) "Manage" else "Allow",
                         allowActionWhenGranted = true,
@@ -686,6 +688,22 @@ fun PermissionsCenterScreen(
                                     MainActivity.openTermuxPermissionSettings(context)
                                 }
                             }
+                        }
+                    )
+                }
+
+                item {
+                    PermissionItemCard(
+                        icon = Icons.Default.AutoMode,
+                        accentColor = Color(0xFFF59E0B),
+                        title = "App Usage Access (Chronos Focus)",
+                        description = "Allows Project Chronos to monitor real app screen time & eye-break alerts",
+                        isGranted = snapshot.usageAccessGranted,
+                        actionLabel = if (snapshot.usageAccessGranted) "Manage" else "Allow",
+                        allowActionWhenGranted = true,
+                        testTag = "perm_btn_usage_access",
+                        onActionClick = {
+                            ChronosFocusGuardian.openUsageAccessSettings(context)
                         }
                     )
                 }

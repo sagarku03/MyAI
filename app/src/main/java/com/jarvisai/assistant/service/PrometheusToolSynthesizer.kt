@@ -1,7 +1,10 @@
 package com.jarvisai.assistant.service
 
 import android.content.Context
+import com.jarvisai.assistant.data.network.GeminiApiService
 import com.jarvisai.assistant.model.ProceduralHudMode
+import com.jarvisai.assistant.model.isRobolectricTestEnvironment
+import com.jarvisai.assistant.security.SecureApiKeyManager
 import com.jarvisai.assistant.termux.JarvisTermuxBridge
 import com.jarvisai.assistant.ui.components.ProceduralHudModeState
 import kotlinx.coroutines.delay
@@ -173,6 +176,70 @@ object PrometheusToolSynthesizer {
                 .apply()
         } catch (_: Exception) {
         }
+    }
+
+    /**
+     * Synthesizes a new multi-step tool using Gemini LLM planning (when API key is configured & online)
+     * with automatic safety AST scanning and instant offline heuristic fallback.
+     */
+    suspend fun synthesizeWithGeminiOrHeuristic(
+        context: Context,
+        rawNameOrTrigger: String,
+        goalInstruction: String,
+        apiKey: String = ""
+    ): PrometheusSynthesisOutcome {
+        val combinedText = "$rawNameOrTrigger $goalInstruction".lowercase()
+        for (bad in forbiddenDestructivePatterns) {
+            if (combinedText.contains(bad)) {
+                return synthesizeAndHotLoadTool(context, rawNameOrTrigger, goalInstruction)
+            }
+        }
+
+        val resolvedKey = apiKey.ifBlank {
+            runCatching { SecureApiKeyManager(context.applicationContext).getApiKey().trim() }.getOrDefault("")
+        }
+        val plannedSteps: List<PrometheusStepSpec>? = if (resolvedKey.isNotBlank() && !isRobolectricTestEnvironment()) {
+            runCatching {
+                val prompt = """
+                    Convert this Android automation goal into a strict JSON array of tool steps.
+                    Goal: "$goalInstruction"
+                    Allowed actionType values: LAUNCH_APP, CLICK_TEXT, TYPE_TEXT, SCROLL, SET_VOLUME, WAIT_MS, SPEAK.
+                    Return ONLY raw JSON array, e.g.:
+                    [{"actionType":"LAUNCH_APP","targetOrPackage":"YouTube","payloadValue":""},{"actionType":"WAIT_MS","targetOrPackage":"900","payloadValue":""},{"actionType":"SPEAK","targetOrPackage":"TTS","payloadValue":"Done"}]
+                """.trimIndent()
+                val raw = GeminiApiService().generateQuickResponse(apiKey = resolvedKey, prompt = prompt)
+                    .replace("```json", "")
+                    .replace("```", "")
+                    .trim()
+                val jsonText = raw.indexOf('[').let { start ->
+                    val end = raw.lastIndexOf(']')
+                    if (start >= 0 && end > start) raw.substring(start, end + 1) else raw
+                }
+                val arr = JSONArray(jsonText)
+                val parsed = mutableListOf<PrometheusStepSpec>()
+                val allowedTypes = setOf("LAUNCH_APP", "CLICK_TEXT", "TYPE_TEXT", "SCROLL", "SET_VOLUME", "WAIT_MS", "SPEAK")
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val type = obj.optString("actionType", "").trim().uppercase()
+                    val target = obj.optString("targetOrPackage", "").trim()
+                    val payload = obj.optString("payloadValue", "").trim()
+                    val combinedStep = "$type $target $payload".lowercase()
+                    if (type in allowedTypes && forbiddenDestructivePatterns.none { combinedStep.contains(it) }) {
+                        parsed.add(PrometheusStepSpec(parsed.size + 1, type, target, payload))
+                    }
+                }
+                parsed.takeIf { it.isNotEmpty() }
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        return synthesizeAndHotLoadTool(
+            context = context,
+            rawNameOrTrigger = rawNameOrTrigger,
+            goalInstruction = goalInstruction,
+            explicitSteps = plannedSteps
+        )
     }
 
     /**

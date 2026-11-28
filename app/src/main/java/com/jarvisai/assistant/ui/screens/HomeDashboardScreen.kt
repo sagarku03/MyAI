@@ -90,7 +90,6 @@ import com.jarvisai.assistant.service.CrossAppScratchpadResult
 import com.jarvisai.assistant.service.FormFillSessionState
 import com.jarvisai.assistant.service.HighRiskGateRequest
 import com.jarvisai.assistant.service.JarvisAccessibilityService
-import com.jarvisai.assistant.service.OverlayHudState
 import com.jarvisai.assistant.ui.components.JarvisAgenticCommandCenterCard
 import com.jarvisai.assistant.ui.components.QuantumPulseCore
 
@@ -133,7 +132,6 @@ fun HomeDashboardScreen(
     agenticStepLogs: List<AgenticStepLog> = emptyList(),
     isAgenticLoopRunning: Boolean = false,
     detectedBadges: List<JarvisAccessibilityService.SetOfMarkBadge> = emptyList(),
-    overlayHudState: OverlayHudState = OverlayHudState(),
     activeReplyables: List<CachedNotificationReplyAction> = emptyList(),
     activeFormSession: FormFillSessionState? = null,
     lastScratchpadResult: CrossAppScratchpadResult? = null,
@@ -143,7 +141,6 @@ fun HomeDashboardScreen(
     onRunAutonomousGoal: (String) -> Unit = {},
     onScanSetOfMarkBadges: () -> Unit = {},
     onTapSetOfMarkBadge: (Int) -> Unit = {},
-    onToggleOverlayHud: (Boolean) -> Unit = {},
     onSendInlineReply: (String, String) -> Unit = { _, _ -> },
     onAutoFillScreenForm: () -> Unit = {},
     onRunCrossAppBridge: (String, String) -> Unit = { _, _ -> },
@@ -944,7 +941,6 @@ fun HomeDashboardScreen(
                         agenticStepLogs = agenticStepLogs,
                         isAgenticLoopRunning = isAgenticLoopRunning,
                         detectedBadges = detectedBadges,
-                        overlayHudState = overlayHudState,
                         activeReplyables = activeReplyables,
                         activeFormSession = activeFormSession,
                         lastScratchpadResult = lastScratchpadResult,
@@ -954,7 +950,6 @@ fun HomeDashboardScreen(
                         onRunAutonomousGoal = onRunAutonomousGoal,
                         onScanSetOfMarkBadges = onScanSetOfMarkBadges,
                         onTapSetOfMarkBadge = onTapSetOfMarkBadge,
-                        onToggleOverlayHud = onToggleOverlayHud,
                         onSendInlineReply = onSendInlineReply,
                         onAutoFillScreenForm = onAutoFillScreenForm,
                         onRunCrossAppBridge = onRunCrossAppBridge,

@@ -6,7 +6,6 @@ import com.jarvisai.assistant.agent.core.AgentTrajectoryParser
 import com.jarvisai.assistant.agent.core.AgyBridgeService
 import com.jarvisai.assistant.agent.opencode.OpenCodeBridgeClient
 import com.jarvisai.assistant.core.SuperJarvisOrchestrator
-import com.jarvisai.assistant.service.JarvisOverlayHudService
 import com.jarvisai.assistant.terminal.LocalEnvironmentManager
 import com.jarvisai.assistant.terminal.LocalServerManager
 import com.jarvisai.assistant.terminal.LocalTerminalBridge
@@ -241,12 +240,6 @@ object AgentOrchestrator {
                                 summary = stepInfo.summary,
                                 step = currentStepCount
                             )
-
-                            JarvisOverlayHudService.updateAgentProgress(
-                                isBusy = true,
-                                headline = "${agentType.uppercase()} STEP $currentStepCount",
-                                detail = stepInfo.summary.take(40)
-                            )
                         }
                     } else {
                         updateTaskLog(task.id, buffer.toString().takeLast(800))
@@ -261,12 +254,6 @@ object AgentOrchestrator {
                     tool = if (result.exitCode == 0) "COMPLETED" else "FAILED",
                     summary = finalOutput.takeLast(1000),
                     step = maxOf(currentStepCount, 10)
-                )
-
-                JarvisOverlayHudService.updateAgentProgress(
-                    isBusy = false,
-                    headline = "JARVIS ONLINE",
-                    detail = "${agentType.uppercase()} task ${if (result.exitCode == 0) "completed" else "finished with status ${result.exitCode}"}"
                 )
 
             } catch (e: Exception) {
@@ -415,11 +402,6 @@ object AgentOrchestrator {
                 tool = "COMPLETED",
                 summary = "✓ $summaryText\nSaved file(s):\n${writtenFiles.joinToString("\n") { "• $it" }}",
                 step = 10
-            )
-            JarvisOverlayHudService.updateAgentProgress(
-                isBusy = false,
-                headline = "JARVIS ONLINE",
-                detail = "Created ${writtenFiles.size} file(s) in workspace"
             )
         } else {
             updateTaskStatus(

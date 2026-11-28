@@ -55,7 +55,6 @@ import androidx.compose.ui.unit.sp
 import com.jarvisai.assistant.adb.AdbConnectManager
 import com.jarvisai.assistant.adb.AdbPairingService
 import com.jarvisai.assistant.security.JarvisDeviceAdminReceiver
-import com.jarvisai.assistant.service.AutomationAccessibilityService
 import com.jarvisai.assistant.service.JarvisAccessibilityService
 import com.jarvisai.assistant.ui.components.bouncyOverscroll
 
@@ -71,8 +70,7 @@ fun AndroidAutomationScreen(
 
     var isAccessibilityActive by remember {
         mutableStateOf(
-            JarvisAccessibilityService.isAccessibilityEnabled(context) ||
-                AutomationAccessibilityService.instance != null
+            JarvisAccessibilityService.isAccessibilityEnabled(context)
         )
     }
     var isDeviceAdminActive by remember {
@@ -84,8 +82,7 @@ fun AndroidAutomationScreen(
     LaunchedEffect(Unit) {
         AdbConnectManager.init(context)
         AdbConnectManager.checkAdbInstalled()
-        isAccessibilityActive = JarvisAccessibilityService.isAccessibilityEnabled(context) ||
-            AutomationAccessibilityService.instance != null
+        isAccessibilityActive = JarvisAccessibilityService.isAccessibilityEnabled(context)
     }
 
     Scaffold(

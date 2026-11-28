@@ -126,11 +126,6 @@ class JarvisNotificationListenerService : NotificationListenerService() {
             _latestHarvestedOtpFlow.value = info
             WorkingMemoryBlackboard.putScratchpadVariable("latest_otp", otp)
             WorkingMemoryBlackboard.putScratchpadVariable("latest_otp_source", "$appLabel ($title)")
-            JarvisOverlayHudService.updateAgentStepOnHud(
-                headline = "⚡ OTP DETECTED: $otp",
-                stepDetail = "From $appLabel • Say 'Agentra OTP daalo' to auto-fill",
-                isBusy = false
-            )
             return info
         }
 

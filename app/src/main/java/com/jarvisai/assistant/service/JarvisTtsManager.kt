@@ -559,7 +559,8 @@ class JarvisTtsManager(
         voiceGender: VoiceGender? = null,
         voicePersona: String = "Puck",
         speed: Float = lockedSpeed,
-        pitch: Float = lockedPitch
+        pitch: Float = lockedPitch,
+        bcp47Locale: String? = null
     ): Boolean {
         val cleanText = sanitizeTextForSpeech(rawText)
         if (cleanText.isBlank()) return false
@@ -579,7 +580,8 @@ class JarvisTtsManager(
                     voicePersona = voicePersona,
                     speed = speed,
                     pitch = pitch,
-                    sessionNum = sessionNum
+                    sessionNum = sessionNum,
+                    bcp47Locale = bcp47Locale
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -599,10 +601,11 @@ class JarvisTtsManager(
         voiceGender: VoiceGender? = null,
         voicePersona: String = "Puck",
         speed: Float = lockedSpeed,
-        pitch: Float = lockedPitch
+        pitch: Float = lockedPitch,
+        bcp47Locale: String? = null
     ): Boolean = withContext(Dispatchers.IO) {
         val sessionNum = activeSessionId.incrementAndGet()
-        speakSuspendInternal(rawText, language, voiceGender, voicePersona, speed, pitch, sessionNum)
+        speakSuspendInternal(rawText, language, voiceGender, voicePersona, speed, pitch, sessionNum, bcp47Locale)
     }
 
     private suspend fun speakSuspendInternal(
@@ -612,7 +615,8 @@ class JarvisTtsManager(
         voicePersona: String,
         speed: Float,
         pitch: Float,
-        sessionNum: Int
+        sessionNum: Int,
+        bcp47Locale: String? = null
     ): Boolean = withContext(Dispatchers.IO) {
         val cleanText = sanitizeTextForSpeech(rawText)
         if (cleanText.isBlank()) return@withContext false
@@ -639,6 +643,7 @@ class JarvisTtsManager(
                 speed = speed,
                 pitch = pitch,
                 sessionNum = sessionNum,
+                bcp47Locale = bcp47Locale,
                 onFirstAudioFrameStarted = {}
             )
         } finally {
@@ -654,9 +659,10 @@ class JarvisTtsManager(
         speed: Float,
         pitch: Float,
         sessionNum: Int,
+        bcp47Locale: String? = null,
         onFirstAudioFrameStarted: () -> Unit
     ): Boolean = coroutineScope {
-        val fullKey = buildCacheKey(effectiveModel, effectivePersona, cleanText)
+        val fullKey = buildCacheKey(effectiveModel, effectivePersona, cleanText, bcp47Locale)
 
         // 1. L1 RAM Cache (0ms)
         hotPcmCache.get(fullKey)?.let { (bytes, sr) ->
@@ -733,7 +739,7 @@ class JarvisTtsManager(
             }
 
             try {
-                val headKey = buildCacheKey(effectiveModel, effectivePersona, headText)
+                val headKey = buildCacheKey(effectiveModel, effectivePersona, headText, bcp47Locale)
                 val headRes = geminiApiService.streamGeminiSpeech(
                     apiKey = apiKey,
                     text = headText,
@@ -805,7 +811,7 @@ class JarvisTtsManager(
 
         // 4. Native Google TextToSpeech On-Device Fallback (0ms instant local speech)
         onFirstAudioFrameStarted()
-        speakWithNativeGoogleTtsSuspend(cleanText, language)
+        speakWithNativeGoogleTtsSuspend(cleanText, language, bcp47Locale)
     }
 
     /**
@@ -986,7 +992,8 @@ class JarvisTtsManager(
 
     private suspend fun speakWithNativeGoogleTtsSuspend(
         cleanText: String,
-        language: SupportedLanguage
+        language: SupportedLanguage,
+        bcp47Locale: String? = null
     ): Boolean = withTimeoutOrNull(12_000L) {
         suspendCancellableCoroutine { continuation ->
             try {
@@ -1002,7 +1009,13 @@ class JarvisTtsManager(
                     return@suspendCancellableCoroutine
                 }
 
-                if (language == SupportedLanguage.HINDI || language == SupportedLanguage.HINGLISH) {
+                val requestedLocale = bcp47Locale?.takeIf { it.isNotBlank() }?.let { Locale.forLanguageTag(it) }
+                if (requestedLocale != null) {
+                    val langStatus = engine.setLanguage(requestedLocale)
+                    if (langStatus == TextToSpeech.LANG_MISSING_DATA || langStatus == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        engine.language = Locale("en", "US")
+                    }
+                } else if (language == SupportedLanguage.HINDI || language == SupportedLanguage.HINGLISH) {
                     engine.language = Locale("hi", "IN")
                 } else {
                     engine.language = Locale("en", "IN")
@@ -1062,8 +1075,14 @@ class JarvisTtsManager(
         }
     }
 
-    private fun buildCacheKey(modelId: String, voicePersona: String, cleanText: String): String {
-        return md5("${modelId.trim().lowercase()}:${voicePersona.trim().lowercase()}:${cleanText.trim()}")
+    private fun buildCacheKey(
+        modelId: String,
+        voicePersona: String,
+        cleanText: String,
+        bcp47Locale: String? = null
+    ): String {
+        val locTag = bcp47Locale?.trim()?.lowercase().orEmpty()
+        return md5("${modelId.trim().lowercase()}:${voicePersona.trim().lowercase()}:$locTag:${cleanText.trim()}")
     }
 
     private fun getPcmCacheFile(cacheKey: String): File {
@@ -1160,9 +1179,9 @@ class JarvisTtsManager(
             }
         }
 
-        fun speak(context: Context, text: String) {
+        fun speak(context: Context, text: String, bcp47Locale: String? = null) {
             try {
-                getInstance(context).speak(text)
+                getInstance(context).speak(rawText = text, bcp47Locale = bcp47Locale)
             } catch (e: Exception) {
                 Log.w(TAG, "Failed static speak: ${e.message}")
             }

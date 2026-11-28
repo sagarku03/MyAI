@@ -225,14 +225,33 @@ class AbuZarSuperpowersVerificationTest {
         assertTrue(registeredNames.contains(ToolRegistry.TOOL_QUERY_MEMORY_VAULT))
         assertTrue(registeredNames.contains(ToolRegistry.TOOL_STOP_OR_UNDO_ACTION))
 
-        // Execute trigger_tactical_superpower (code_black) via LiveAgentToolExecutor
+        // Execute trigger_tactical_superpower (optical_solver) via LiveAgentToolExecutor & ensure code_black/sentry_mode removed
+        com.jarvisai.assistant.service.JarvisAccessibilityService.testOverrideEnabledState = true
         val superpowerCall = liveExecutor.executeToolCall(
             functionName = ToolRegistry.TOOL_TRIGGER_TACTICAL_SUPERPOWER,
             callId = "call_superpower_1",
-            args = JSONObject().put("superpower", "code_black")
+            args = JSONObject().put("superpower", "optical_solver")
         )
         assertTrue(superpowerCall.executed)
         assertEquals("SUCCESS", superpowerCall.status)
+        assertTrue(superpowerCall.responseJson.optBoolean("opened_ui_screen"))
+
+        val removedCodeBlack = liveExecutor.executeToolCall(
+            functionName = ToolRegistry.TOOL_TRIGGER_TACTICAL_SUPERPOWER,
+            callId = "call_removed_code_black",
+            args = JSONObject().put("superpower", "code_black")
+        )
+        assertFalse(removedCodeBlack.executed)
+        com.jarvisai.assistant.service.JarvisAccessibilityService.testOverrideEnabledState = null
+
+        // Verify find_tool discovers all registered extra superpowers (#3)
+        val findCyber = liveExecutor.executeToolCall(
+            functionName = ToolRegistry.TOOL_FIND_TOOL,
+            callId = "call_find_cyber",
+            args = JSONObject().put("query", "cyber security scan")
+        )
+        assertTrue(findCyber.executed)
+        assertTrue(findCyber.message.contains(ToolRegistry.TOOL_CYBER_SECURITY_SENTRY))
 
         // Execute query_memory_vault via LiveAgentToolExecutor
         val vaultCall = liveExecutor.executeToolCall(
@@ -389,14 +408,7 @@ class AbuZarSuperpowersVerificationTest {
         assertTrue(dblWaveSummary.contains("Double Wave"))
         assertTrue(com.jarvisai.assistant.service.ProximityAirGestureManager.state.value.totalGesturesDetected >= 1)
 
-        // 3. Armed Accelerometer Anti-Theft Sentry Mode
-        val armMsg = com.jarvisai.assistant.watchman.JarvisWatchmanManager.setSentryModeArmed(context, true)
-        assertTrue(com.jarvisai.assistant.watchman.JarvisWatchmanManager.sentryState.value.isArmed)
-        assertTrue(armMsg.contains("Sentry Mode ARMED"))
-        com.jarvisai.assistant.watchman.JarvisWatchmanManager.setSentryModeArmed(context, false)
-        assertFalse(com.jarvisai.assistant.watchman.JarvisWatchmanManager.sentryState.value.isArmed)
-
-        // 4. Real-Time ADS-B Overhead Aircraft Haversine & Bearing Math
+        // 3. Real-Time ADS-B Overhead Aircraft Haversine & Bearing Math
         val distKm = com.jarvisai.assistant.service.AdsBAirspaceRadarManager.computeHaversineDistanceKm(
             28.6139, 77.2090, 28.5562, 77.1000
         )
@@ -438,12 +450,26 @@ class AbuZarSuperpowersVerificationTest {
         assertTrue(ollamaOutcome.executed)
         assertEquals("SUCCESS", ollamaOutcome.status)
 
-        val sentryToolOutcome = liveExecutor.executeToolCall(
-            functionName = ToolRegistry.TOOL_SET_SENTRY_MODE,
-            callId = "call_sentry_1",
-            args = JSONObject().put("armed", false)
+        // 7. Auto-evolve Hermes Consciousness Vault + Clawbot Credentials + Chronos Usage Access check
+        com.jarvisai.assistant.service.HermesConsciousnessVault.evolveFromConversation(
+            context = context,
+            userMessage = "Mera naam Sagar hai aur mujhe dark theme pasand hai",
+            assistantReply = "Theek hai Sagar!"
         )
-        assertTrue(sentryToolOutcome.executed)
+        val evolvedBlock = com.jarvisai.assistant.service.HermesConsciousnessVault.buildConsciousnessPromptBlock()
+        assertTrue(evolvedBlock.contains("Sagar"))
+
+        ClawbotTelegramGateway.saveCredentials(context, "123456:TESTTOKEN", "99887766")
+        val (savedToken, savedChatId) = ClawbotTelegramGateway.getSavedCredentials(context)
+        assertEquals("123456:TESTTOKEN", savedToken)
+        assertEquals("99887766", savedChatId)
+
+        val promOutcome = PrometheusToolSynthesizer.synthesizeWithGeminiOrHeuristic(
+            context = context,
+            rawNameOrTrigger = "Morning Youtube Briefing",
+            goalInstruction = "Open YouTube and search news"
+        )
+        assertTrue(promOutcome.success)
     }
 
     @Test

@@ -1163,6 +1163,7 @@ class GeminiLiveVoiceManager(
             personalityMode.systemDirective
         }
 
+        HermesConsciousnessVault.ensureInitialized(appContext)
         val sessionContextBlock = ConversationContextManager.buildSessionContextPromptBlock()
         val activeScreenSnap = JarvisAccessibilityService.latestScreenSnapshotFlow.value
         val activeScreenSummary = if (activeScreenSnap != null && activeScreenSnap.activePackageName.isNotBlank()) {
@@ -1223,13 +1224,13 @@ class GeminiLiveVoiceManager(
             append("- ZERO-HALLUCINATION RULE: Never invent UI results, never claim Accessibility is OFF unless `accessibility_service_active` is false in a fresh `toolResponse`, and NEVER claim you clicked 'Subscribe' or turned ON 'Bell Notifications' unless `[BACKGROUND SCREEN OPERATOR]` explicitly reports that those exact steps were executed. If a channel was ALREADY subscribed, say honestly that it was already subscribed and bell notifications were not modified.\n")
             append("- Device, Direct Interactive UI & Autonomous Screen Tools:\n")
             append("  1. Interactive Step-by-Step Control: `read_screen_elements(filter)`, `tap_element(id)`, `tap_text(text)`, `tap_coordinates(x, y, space='image')`, `type_text(text, target, submit, realistic)`, `scroll_screen(direction, distance)`, `wait_for_screen_text(text, mode)`, `go_back()` -> Use directly when inspecting/tapping step-by-step, handling WebViews/games/opaque screens (`space='image'`), or recovering accurately. After `tap_coordinates`, check the post-tap Red-Ring image to confirm your tap landed accurately!\n")
-            append("  2. `find_tool(query)` & `run_tool(name, args)` -> Discover and run extra tools (alarm/timer, OTP autofill, browser, calls, volume, media, notifications, Termux, macros) on demand.\n")
+            append("  2. `find_tool(query)` & `run_tool(name, args)` -> Discover and run extra tools (alarm/timer, OTP autofill, browser, calls, volume, media, notifications, Termux, macros, cyber security scan, chronos focus guardian, clawbot telegram, ollama local llm, prometheus tool synthesis, form fill, learning mode, live translator/screen bridge, ghost pilot gesture, swarm parallel, mcp server) on demand.\n")
             append("  3. `execute_screen_operator_goal(goal)` -> NON-BLOCKING background autonomous multi-step UI automation ONLY (YouTube search/subscribe, WhatsApp/Settings/Amazon flows). Returns IMMEDIATELY while running in background so you can keep talking naturally until completion arrives! NEVER call this for coding, HTML creation, or git clone!\n")
             append("  4. `launch_application(app_name, search_query)` -> Launches an installed Android app directly.\n")
             append("  5. `control_device_hardware(setting, state)` -> Controls `bluetooth`, `wifi`, `hotspot`, `mobile_data`, `flashlight`, `volume`, or `brightness`.\n")
             append("  6. `inspect_live_screen(focus_area)` -> Reads visible elements & active window title from the current screen.\n")
             append("  7. `send_communication_message(platform, recipient, message)` -> Directly sends a WhatsApp, Telegram, or SMS message.\n")
-            append("  8. `trigger_tactical_superpower(superpower)` -> Triggers `sentry_mode`, `airspace_radar`, `air_gestures`, `code_black`, or `optical_solver`.\n")
+            append("  8. `trigger_tactical_superpower(superpower)` -> Triggers `airspace_radar`, `air_gestures`, or `optical_solver`.\n")
             append("  9. `query_memory_vault(query)` & `stop_or_undo_action(reason)` -> Queries persistent memory vault or halts active tasks.\n")
             append("- Antigravity Coding & Workspace Tools (NO Claude Code / NO Accessibility Service needed):\n")
             append("  9. `delegate_to_coding_agent(task_prompt, agent_type='antigravity')` -> ALWAYS call this for creating HTML pages, websites, apps, scripts, coding, or fixing bugs! It dispatches directly to the in-app Antigravity Agent in a new chat, writes workspace files, notifies when ready, and opens the IDE screen. NEVER mention 'Claude Code' and NEVER ask for Accessibility Service for coding!\n")

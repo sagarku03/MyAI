@@ -238,14 +238,39 @@ class PhoneActionManager(
                 actionTitle = "Neural Image Studio"
             )
         }
+        if (lower.contains("optical solver") || lower.contains("math solver") || lower.contains("camera solver")) {
+            com.jarvisai.assistant.terminal.WorkspaceSyncManager.requestNavigateRoute("optical_solver")
+            return VoiceCommandActionOutcome(
+                isPhoneCommand = true,
+                executedSuccessfully = true,
+                spokenHinglishResponse = "Boss, Optical Math & Code Solver Camera screen open kar di hai. Problem ya equation scan karein.",
+                actionTitle = "Optical Solver"
+            )
+        }
+        if (lower.contains("live translator") || lower.contains("polyglot diplomat") || lower.contains("translator kholo") || lower.contains("open translator")) {
+            com.jarvisai.assistant.terminal.WorkspaceSyncManager.requestNavigateRoute("polyglot_diplomat")
+            return VoiceCommandActionOutcome(
+                isPhoneCommand = true,
+                executedSuccessfully = true,
+                spokenHinglishResponse = "Boss, Live Polyglot Translator screen open kar di hai. Target language select karke bolein.",
+                actionTitle = "Live Translator"
+            )
+        }
         if (lower.contains("clawbot") || lower.contains("telegram gateway")) {
             val cmd = when {
                 lower.contains("otp") -> "/otp"
+                lower.contains("photo") || lower.contains("snap") -> "/photo"
                 lower.contains("locate") || lower.contains("gps") -> "/locate"
                 lower.contains("ring") -> "/ring"
                 else -> "/status"
             }
-            val out = ClawbotTelegramGateway.executeInboundRemoteCommand(context, cmd)
+            val (savedToken, savedChatId) = ClawbotTelegramGateway.getSavedCredentials(context)
+            val out = ClawbotTelegramGateway.executeInboundRemoteCommand(
+                context = context,
+                rawCommand = cmd,
+                botToken = savedToken.ifBlank { null },
+                chatId = savedChatId.ifBlank { null }
+            )
             return VoiceCommandActionOutcome(
                 isPhoneCommand = true,
                 executedSuccessfully = true,
@@ -277,7 +302,47 @@ class PhoneActionManager(
                 lower.contains("zoom out") -> "PINCH_ZOOM_OUT"
                 else -> "BEZIER_DRAG"
             }
-            val res = GhostPilotGestureEngine.executeSubPixelGesture(context, gType)
+            var sx = 0.5f
+            var sy = 0.5f
+            var ex = 0.5f
+            var ey = 0.5f
+            if (gType == "BEZIER_DRAG") {
+                when {
+                    lower.contains("down") || lower.contains("niche") || lower.contains("neeche") -> {
+                        sy = 0.25f; ey = 0.78f
+                    }
+                    lower.contains("left") || lower.contains("baaye") -> {
+                        sx = 0.85f; ex = 0.15f
+                    }
+                    lower.contains("right") || lower.contains("daaye") -> {
+                        sx = 0.15f; ex = 0.85f
+                    }
+                    else -> {
+                        sy = 0.78f; ey = 0.24f
+                    }
+                }
+            } else {
+                val snap = JarvisAccessibilityService.getScreenContext(context)
+                val targetEl = snap.elements.firstOrNull { el ->
+                    el.boundsInScreen.isNotBlank() && (el.isScrollable || el.className.contains("Image", true) || el.className.contains("Map", true))
+                }
+                if (targetEl != null) {
+                    val nums = Regex("-?\\d+").findAll(targetEl.boundsInScreen).mapNotNull { it.value.toIntOrNull() }.toList()
+                    val dm = context.resources.displayMetrics
+                    if (nums.size >= 4 && dm.widthPixels > 0 && dm.heightPixels > 0) {
+                        sx = ((nums[0] + nums[2]) / 2f / dm.widthPixels).coerceIn(0.15f, 0.85f)
+                        sy = ((nums[1] + nums[3]) / 2f / dm.heightPixels).coerceIn(0.15f, 0.85f)
+                    }
+                }
+            }
+            val res = GhostPilotGestureEngine.executeSubPixelGesture(
+                context = context,
+                gestureType = gType,
+                startXPct = sx,
+                startYPct = sy,
+                endXPct = ex,
+                endYPct = ey
+            )
             return VoiceCommandActionOutcome(
                 isPhoneCommand = true,
                 executedSuccessfully = res.executed,
@@ -673,16 +738,6 @@ class PhoneActionManager(
                     executedSuccessfully = true,
                     spokenHinglishResponse = cancelledMsg,
                     actionTitle = "Cancelled High-Risk Action"
-                )
-            }
-            "FLOATING_HUD_CONTROL" -> {
-                val enable = routedIntent.enableState ?: true
-                val hudRes = JarvisOverlayHudService.setOverlayEnabled(context, enable)
-                VoiceCommandActionOutcome(
-                    isPhoneCommand = true,
-                    executedSuccessfully = true,
-                    spokenHinglishResponse = hudRes.spokenHinglishSummary,
-                    actionTitle = if (enable) "Floating HUD ON" else "Floating HUD OFF"
                 )
             }
             "NOTIFICATION_INLINE_REPLY" -> {

@@ -1669,9 +1669,6 @@ private fun JarvisToolsDrawerBody(
 
         DrawerSectionTitle("System & Settings")
         DrawerRoundedSectionBox {
-            DrawerItem(Icons.Default.PictureInPictureAlt, "Floating Overlay", itemAccent, "drawer_item_floating_bubble") {
-                onNavigateDestination("floating_bubble"); onCloseDrawer()
-            }
             DrawerItem(Icons.Default.Security, "Storage & Space", itemAccent, "drawer_item_manage_space") {
                 onNavigateDestination("manage_space"); onCloseDrawer()
             }

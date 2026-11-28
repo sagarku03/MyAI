@@ -51,6 +51,9 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
 
     <uses-feature
         android:name="android.hardware.camera"
@@ -229,11 +232,6 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
-
-        <service
-            android:name="com.jarvisai.assistant.service.JarvisOverlayHudService"
-            android:enabled="true"
-            android:exported="false" />
 
         <!-- Phase 9: Android Quick Settings Tile Service -->
         <service
@@ -569,21 +567,6 @@
                 android:value="Displays Wireless Debugging pairing code input notification while user is in Developer Options" />
         </service>
 
-        <!-- Disabled duplicate legacy accessibility service; JarvisAccessibilityService handles unified automation -->
-        <service
-            android:name="com.jarvisai.assistant.service.AutomationAccessibilityService"
-            android:enabled="false"
-            android:exported="false"
-            android:label="Agentra Legacy Automation Bridge"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/automation_accessibility_service" />
-        </service>
-
         <!-- Manage Space Activity (Android Settings Clear Storage Interceptor) -->
         <activity
             android:name="com.jarvisai.assistant.security.ManageSpaceActivity"
@@ -608,17 +591,6 @@
                 <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
             </intent-filter>
         </receiver>
-
-        <!-- Phase 11: Floating Overlay ChatHead Bubble Service -->
-        <service
-            android:name="com.jarvisai.assistant.ui.bubble.FloatingBubbleService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Displays floating ChatHead overlay bubble across apps for instant agent access" />
-        </service>
 
         <!-- Phase 11: FileProvider for In-App GitHub APK Self-Updater -->
         <provider

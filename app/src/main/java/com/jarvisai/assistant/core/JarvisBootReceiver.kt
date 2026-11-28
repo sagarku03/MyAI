@@ -4,7 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import com.jarvisai.assistant.service.JarvisOverlayHudService
+import com.jarvisai.assistant.service.ChargingTelemetryManager
+import com.jarvisai.assistant.service.ClawbotTelegramGateway
 import com.jarvisai.assistant.service.LiveVoiceForegroundService
 
 class JarvisBootReceiver : BroadcastReceiver() {
@@ -20,8 +21,10 @@ class JarvisBootReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 try {
                     LiveVoiceForegroundService.startServiceIfNeeded(context)
+                    ChargingTelemetryManager.register(context)
+                    ClawbotTelegramGateway.autoStartIfEnabled(context)
                 } catch (e: Exception) {
-                    Log.w(TAG, "Failed auto-starting LiveVoiceForegroundService on boot: ${e.message}")
+                    Log.w(TAG, "Failed auto-starting background engines on boot: ${e.message}")
                 }
             }
         }

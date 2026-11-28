@@ -93,14 +93,13 @@ import com.jarvisai.assistant.termux.JarvisTermuxBridge
 import com.jarvisai.assistant.ui.components.JarvisGlassPanel
 import com.jarvisai.assistant.voicenote.JarvisVoiceNoteManager
 import com.jarvisai.assistant.wallpaper.JarvisWallpaperService
-import com.jarvisai.assistant.watchman.JarvisWatchmanManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class AgentHubTab(val label: String) {
     TERMINAL("Termux Console"),
-    SECURITY("Watchman & Cyber"),
+    SECURITY("Clawbot & Cyber"),
     DRIVING("Driving Mode"),
     MACROS("Prometheus & Swarm"),
     VOICE_NOTES("Voice Notes"),
@@ -121,11 +120,10 @@ fun AgentHubScreen(
     var isTermuxExecuting by remember { mutableStateOf(false) }
 
     val prefs = remember { context.getSharedPreferences("jarvis_watchman_prefs", Context.MODE_PRIVATE) }
-    var isWatchmanArmed by remember { mutableStateOf(prefs.getBoolean("watchman_armed", true)) }
     var telegramBotToken by remember { mutableStateOf(prefs.getString("tg_bot_token", "") ?: "") }
     var telegramChatId by remember { mutableStateOf(prefs.getString("tg_chat_id", "") ?: "") }
-    var watchmanStatusMessage by remember { mutableStateOf<String?>(null) }
-    var isCapturingWatchman by remember { mutableStateOf(false) }
+    var clawbotStatusMessage by remember { mutableStateOf<String?>(null) }
+    var isCapturingSnapshot by remember { mutableStateOf(false) }
 
     var isDrivingModeActive by remember { mutableStateOf(JarvisDrivingModeManager.isDrivingModeActive) }
     var autoReadMessages by remember { mutableStateOf(true) }
@@ -287,36 +285,28 @@ fun AgentHubScreen(
                 }
 
                 AgentHubTab.SECURITY -> {
-                    WatchmanSecurityTab(
-                        isArmed = isWatchmanArmed,
-                        onToggleArmed = {
-                            isWatchmanArmed = it
-                            prefs.edit().putBoolean("watchman_armed", it).apply()
-                        },
+                    ClawbotCyberSecurityTab(
                         telegramBotToken = telegramBotToken,
                         onTokenChange = { telegramBotToken = it },
                         telegramChatId = telegramChatId,
                         onChatIdChange = { telegramChatId = it },
                         onSaveCredentials = {
-                            prefs.edit()
-                                .putString("tg_bot_token", telegramBotToken)
-                                .putString("tg_chat_id", telegramChatId)
-                                .apply()
-                            watchmanStatusMessage = "Telegram security credentials saved."
+                            ClawbotTelegramGateway.saveCredentials(context, telegramBotToken, telegramChatId)
+                            clawbotStatusMessage = "Telegram security credentials saved."
                         },
-                        statusMessage = watchmanStatusMessage,
-                        isCapturing = isCapturingWatchman,
+                        statusMessage = clawbotStatusMessage,
+                        isCapturing = isCapturingSnapshot,
                         onCaptureTestSnapshot = {
-                            isCapturingWatchman = true
+                            isCapturingSnapshot = true
                             coroutineScope.launch {
-                                val watchman = JarvisWatchmanManager(context)
-                                val result = watchman.captureIntruderSnapshot(
+                                val result = ClawbotTelegramGateway.captureRemotePhotoSnapshot(
+                                    context = context,
                                     telegramBotToken = telegramBotToken.ifBlank { null },
                                     telegramChatId = telegramChatId.ifBlank { null },
-                                    caption = "Agentra Manual Security Probe: Front camera intruder test"
+                                    caption = "Agentra Manual Remote Camera Test"
                                 )
-                                watchmanStatusMessage = result.message
-                                isCapturingWatchman = false
+                                clawbotStatusMessage = result.message
+                                isCapturingSnapshot = false
                             }
                         }
                     )
@@ -545,9 +535,7 @@ private fun TermuxConsoleTab(
 }
 
 @Composable
-private fun WatchmanSecurityTab(
-    isArmed: Boolean,
-    onToggleArmed: (Boolean) -> Unit,
+private fun ClawbotCyberSecurityTab(
     telegramBotToken: String,
     onTokenChange: (String) -> Unit,
     telegramChatId: String,
@@ -570,67 +558,6 @@ private fun WatchmanSecurityTab(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
-        item {
-            JarvisGlassPanel(
-                accentColor = if (isArmed) AccentRosePink else AccentSkyCyan,
-                cornerRadius = 24.dp,
-                contentPadding = PaddingValues(18.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (isArmed) AccentRosePink else AccentSkyCyan
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isArmed) Icons.Default.Lock else Icons.Default.Security,
-                                contentDescription = null,
-                                tint = Color.White
-                            )
-                        }
-
-                        Column {
-                            Text(
-                                text = if (isArmed) "WATCHMAN ARMED" else "WATCHMAN STANDBY",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White,
-                                fontWeight = FontWeight.Black
-                            )
-                            Text(
-                                text = if (isArmed) "Silent photo capture on wrong PIN" else "Protection is currently paused",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextLavenderMuted,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    Switch(
-                        checked = isArmed,
-                        onCheckedChange = onToggleArmed,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = AccentRosePink
-                        ),
-                        modifier = Modifier.testTag("watchman_arm_switch")
-                    )
-                }
-            }
-        }
-
         item {
             JarvisGlassPanel(
                 accentColor = RoyalPurplePrimary,
@@ -746,7 +673,7 @@ private fun WatchmanSecurityTab(
                                 if (enabled) {
                                     ClawbotTelegramGateway.startGatewayDaemon(context, telegramBotToken, telegramChatId)
                                 } else {
-                                    ClawbotTelegramGateway.stopGatewayDaemon()
+                                    ClawbotTelegramGateway.stopGatewayDaemon(context)
                                 }
                             },
                             colors = SwitchDefaults.colors(
@@ -1146,12 +1073,14 @@ private fun BuiltinMacrosTab(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(AccentChampagneGold)
                                 .clickable {
-                                    val res = PrometheusToolSynthesizer.synthesizeAndHotLoadTool(
-                                        context = context,
-                                        rawNameOrTrigger = newToolName,
-                                        goalInstruction = newToolPipeline
-                                    )
-                                    prometheusStatus = res.spokenHinglishSummary
+                                    scope.launch {
+                                        val res = PrometheusToolSynthesizer.synthesizeWithGeminiOrHeuristic(
+                                            context = context,
+                                            rawNameOrTrigger = newToolName,
+                                            goalInstruction = newToolPipeline
+                                        )
+                                        prometheusStatus = res.spokenHinglishSummary
+                                    }
                                 }
                                 .padding(vertical = 10.dp)
                                 .testTag("prometheus_synthesize_btn"),

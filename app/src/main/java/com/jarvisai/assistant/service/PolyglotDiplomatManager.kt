@@ -94,9 +94,14 @@ class PolyglotDiplomatManager(
         _errorMessage.value = null
     }
 
-    fun replaySpeech(text: String) {
+    fun replaySpeech(text: String, languageCode: String? = null) {
         if (text.isNotBlank()) {
-            ttsManager.speak(text)
+            val lang = if (languageCode?.startsWith("hi", ignoreCase = true) == true) {
+                com.jarvisai.assistant.model.SupportedLanguage.HINDI
+            } else {
+                com.jarvisai.assistant.model.SupportedLanguage.ENGLISH
+            }
+            ttsManager.speak(rawText = text, language = lang, bcp47Locale = languageCode)
         }
     }
 
@@ -154,7 +159,16 @@ class PolyglotDiplomatManager(
             )
 
             _utterances.value = _utterances.value + utterance
-            ttsManager.speak(utterance.translatedText)
+            val mappedTtsLang = if (targetLang.code.startsWith("hi", ignoreCase = true)) {
+                com.jarvisai.assistant.model.SupportedLanguage.HINDI
+            } else {
+                com.jarvisai.assistant.model.SupportedLanguage.ENGLISH
+            }
+            ttsManager.speak(
+                rawText = utterance.translatedText,
+                language = mappedTtsLang,
+                bcp47Locale = targetLang.code
+            )
 
             Result.success(utterance)
         } catch (e: Exception) {

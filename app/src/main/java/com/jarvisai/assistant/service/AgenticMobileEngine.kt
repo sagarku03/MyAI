@@ -214,11 +214,6 @@ class AgenticMobileEngine(
         cancelLoopRequested = true
         _isAgenticLoopRunning.value = false
         TaskExecutor.stop()
-        JarvisOverlayHudService.updateAgentStepOnHud(
-            headline = "JARVIS AGENT HALTED",
-            stepDetail = "Stopped by user command",
-            isBusy = false
-        )
     }
 
     fun clearStepLogs() {
@@ -1255,6 +1250,15 @@ class AgenticMobileEngine(
         }
 
         val cleanTitle = skillTitle.trim().ifBlank { "Learned Voice Skill #${System.currentTimeMillis() % 1000}" }
+        runCatching {
+            HermesConsciousnessVault.distillAndSaveMacroSkill(
+                context = context,
+                skillName = cleanTitle,
+                triggerPhrase = cleanTitle.lowercase(),
+                targetAppPackage = ConversationContextManager.activeAppContext.value.activePackageName,
+                steps = finalActions.map { it.title }
+            )
+        }
         val entity = WorkflowEntity(
             title = cleanTitle,
             description = "Teachable 'Watch Me & Learn' Voice Skill (${finalActions.size} recorded steps)",

@@ -1,10 +1,30 @@
 package com.jarvisai.assistant.service
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.media.ImageReader
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Log
+import androidx.core.app.NotificationCompat
 import com.jarvisai.assistant.model.ProceduralHudMode
 import com.jarvisai.assistant.termux.JarvisTermuxBridge
 import com.jarvisai.assistant.ui.components.ProceduralHudModeState
-import com.jarvisai.assistant.watchman.JarvisWatchmanManager
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -15,16 +35,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 data class ClawbotCommandLog(
     val timestamp: String,
@@ -33,21 +54,35 @@ data class ClawbotCommandLog(
     val dispatchedToTelegram: Boolean
 )
 
+data class RemoteSnapshotResult(
+    val success: Boolean,
+    val photoPath: String? = null,
+    val telegramDispatched: Boolean = false,
+    val message: String
+)
+
 /**
  * Feature 3: Clawbot 24/7 Inbound Remote Telegram Bot Command Gateway.
  * Inspired by AbuZar-Ansarii/Clawbot & Hermes-Agent-On-Android:
  * Transforms the Android device into a 24/7 remotely controllable satellite agent via Telegram Bot API.
  *
  * Supported remote commands:
- * - `/status`   -> Battery %, charging state, network, free RAM, active foreground app
- * - `/photo`    -> Captures stealth front-camera snapshot via JarvisWatchmanManager & sends to Telegram
- * - `/otp`      -> Harvests latest 4-8 digit OTP from incoming notifications & sends to Telegram
- * - `/locate`   -> Sends device network/IP location & Google Maps search link
- * - `/ring`     -> Speaks loud audible beacon on device speaker to locate misplaced phone
- * - `/speak <t>`-> Speaks custom text aloud on the phone
+ * - `/status`    -> Battery %, charging state, network, free RAM, active foreground app
+ * - `/photo`     -> Captures front-camera snapshot & sends to Telegram
+ * - `/otp`       -> Harvests latest 4-8 digit OTP from incoming notifications & sends to Telegram
+ * - `/locate`    -> Sends device network/IP location & Google Maps search link
+ * - `/ring`      -> Speaks loud audible beacon on device speaker to locate misplaced phone
+ * - `/speak <t>` -> Speaks custom text aloud on the phone
  * - `/termux <c>`-> Executes shell command via JarvisTermuxBridge and returns stdout
  */
 object ClawbotTelegramGateway {
+
+    private const val TAG = "ClawbotTelegramGateway"
+    private const val PREFS_NAME = "jarvis_watchman_prefs"
+    private const val KEY_CLAWBOT_ENABLED = "clawbot_enabled"
+    private const val KEY_BOT_TOKEN = "tg_bot_token"
+    private const val KEY_CHAT_ID = "tg_chat_id"
+    private const val SNAPSHOT_NOTIFICATION_ID = 8821
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var pollingJob: Job? = null
@@ -73,27 +108,69 @@ object ClawbotTelegramGateway {
     )
     val commandLogs: StateFlow<List<ClawbotCommandLog>> = _commandLogs.asStateFlow()
 
+    fun getSavedCredentials(context: Context): Pair<String, String> {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val token = prefs.getString(KEY_BOT_TOKEN, null).orEmpty().trim()
+        val chatId = prefs.getString(KEY_CHAT_ID, null).orEmpty().trim()
+        return token to chatId
+    }
+
+    fun isGatewayEnabledInPrefs(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_CLAWBOT_ENABLED, false)
+    }
+
+    fun saveCredentials(context: Context, botToken: String, authorizedChatId: String) {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_BOT_TOKEN, botToken.trim())
+            .putString(KEY_CHAT_ID, authorizedChatId.trim())
+            .apply()
+    }
+
+    fun autoStartIfEnabled(context: Context): Boolean {
+        val appCtx = context.applicationContext
+        if (_isDaemonRunning.value) return true
+        if (!isGatewayEnabledInPrefs(appCtx)) return false
+        val (token, chatId) = getSavedCredentials(appCtx)
+        if (token.isBlank() || chatId.isBlank()) return false
+        startGatewayDaemon(appCtx, token, chatId)
+        return _isDaemonRunning.value
+    }
+
     fun startGatewayDaemon(context: Context, botToken: String, authorizedChatId: String) {
         val appCtx = context.applicationContext
+        val cleanToken = botToken.trim()
+        val cleanChatId = authorizedChatId.trim()
         pollingJob?.cancel()
-        if (botToken.isBlank()) {
+        if (cleanToken.isBlank()) {
             _isDaemonRunning.value = false
+            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_CLAWBOT_ENABLED, false).apply()
             appendLog("GATEWAY_WARN", "Telegram Bot Token empty; running in Local Test Gateway mode.", false)
             return
         }
-        if (authorizedChatId.isBlank()) {
+        if (cleanChatId.isBlank()) {
             _isDaemonRunning.value = false
+            appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_CLAWBOT_ENABLED, false).apply()
             appendLog("GATEWAY_BLOCKED", "Refused to start Clawbot Telegram polling without an Authorized Chat ID.", false)
             return
         }
+        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_BOT_TOKEN, cleanToken)
+            .putString(KEY_CHAT_ID, cleanChatId)
+            .putBoolean(KEY_CLAWBOT_ENABLED, true)
+            .apply()
         _isDaemonRunning.value = true
         ProceduralHudModeState.setMode(ProceduralHudMode.SENTRY_MATRIX)
-        appendLog("DAEMON_START", "24/7 Telegram Long-Polling Gateway active for Chat ID: ${authorizedChatId.trim()}", true)
+        appendLog("DAEMON_START", "24/7 Telegram Long-Polling Gateway active for Chat ID: $cleanChatId", true)
 
         pollingJob = scope.launch {
             while (isActive && _isDaemonRunning.value) {
                 try {
-                    pollTelegramUpdatesOnce(appCtx, botToken.trim(), authorizedChatId.trim())
+                    pollTelegramUpdatesOnce(appCtx, cleanToken, cleanChatId)
                 } catch (_: Exception) {
                 }
                 delay(3500L)
@@ -101,10 +178,14 @@ object ClawbotTelegramGateway {
         }
     }
 
-    fun stopGatewayDaemon() {
+    fun stopGatewayDaemon(context: Context? = null) {
         pollingJob?.cancel()
         pollingJob = null
         _isDaemonRunning.value = false
+        context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putBoolean(KEY_CLAWBOT_ENABLED, false)
+            ?.apply()
         appendLog("DAEMON_STOP", "24/7 Telegram Gateway stopped.", false)
     }
 
@@ -182,8 +263,8 @@ object ClawbotTelegramGateway {
             }
 
             cmdLower.startsWith("/photo") || cmdLower.startsWith("/snap") -> {
-                val watchman = JarvisWatchmanManager(context)
-                val snap = watchman.captureIntruderSnapshot(
+                val snap = captureRemotePhotoSnapshot(
+                    context = context,
                     telegramBotToken = botToken?.takeIf { it.isNotBlank() },
                     telegramChatId = chatId?.takeIf { it.isNotBlank() },
                     caption = "📸 Agentra Clawbot Remote Snapshot ($timeNow)"
@@ -291,8 +372,180 @@ object ClawbotTelegramGateway {
         } else {
             sendTelegramTextReply(botToken, chatId, caption)
         }
-        appendLog("SENTRY_INTRUDER_ALERT", caption, dispatched)
+        appendLog("CLAWBOT_ALERT", caption, dispatched)
         dispatched
+    }
+
+    /**
+     * Captures a silent front-camera snapshot via Camera2 API and uploads it to Telegram if credentials exist.
+     */
+    suspend fun captureRemotePhotoSnapshot(
+        context: Context,
+        telegramBotToken: String? = null,
+        telegramChatId: String? = null,
+        caption: String = "📸 Agentra Clawbot Remote Snapshot"
+    ): RemoteSnapshotResult = withContext(Dispatchers.IO) {
+        val timestampTag = com.jarvisai.assistant.util.IndiaTimeUtils.format("yyyyMMdd_HHmmss")
+        val readableTime = com.jarvisai.assistant.util.IndiaTimeUtils.format("yyyy-MM-dd HH:mm:ss 'IST'")
+        val photoFile = withTimeoutOrNull(4500L) {
+            captureFrontCameraSnapshotInternal(context, timestampTag)
+        }
+        val (savedToken, savedChatId) = getSavedCredentials(context)
+        val effectiveToken = (telegramBotToken?.takeIf { it.isNotBlank() } ?: savedToken).trim()
+        val effectiveChatId = (telegramChatId?.takeIf { it.isNotBlank() } ?: savedChatId).trim()
+
+        val telegramSent = if (photoFile != null && photoFile.exists() && effectiveToken.isNotBlank() && effectiveChatId.isNotBlank()) {
+            sendTelegramPhoto(effectiveToken, effectiveChatId, photoFile, "$caption\n🕒 $readableTime")
+        } else {
+            false
+        }
+
+        if (photoFile != null && photoFile.exists()) {
+            postRemoteSnapshotNotification(context, photoFile, readableTime)
+            RemoteSnapshotResult(
+                success = true,
+                photoPath = photoFile.absolutePath,
+                telegramDispatched = telegramSent,
+                message = "Front-camera snapshot captured at $readableTime." +
+                    if (telegramSent) " Uploaded to Telegram." else " Saved locally."
+            )
+        } else {
+            val netFallbackOk = if (effectiveToken.isNotBlank() && effectiveChatId.isNotBlank()) {
+                sendTelegramTextReply(effectiveToken, effectiveChatId, "$caption (Camera unavailable at $readableTime)")
+            } else {
+                false
+            }
+            RemoteSnapshotResult(
+                success = false,
+                photoPath = null,
+                telegramDispatched = netFallbackOk,
+                message = "Camera snapshot unavailable at $readableTime (grant Camera permission or close active camera app)."
+            )
+        }
+    }
+
+    private suspend fun captureFrontCameraSnapshotInternal(context: Context, timestamp: String): File? =
+        suspendCancellableCoroutine { continuation ->
+            val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            if (cameraManager == null) {
+                continuation.resume(null)
+                return@suspendCancellableCoroutine
+            }
+
+            try {
+                var frontCameraId: String? = null
+                for (id in cameraManager.cameraIdList) {
+                    val characteristics = cameraManager.getCameraCharacteristics(id)
+                    if (characteristics.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT) {
+                        frontCameraId = id
+                        break
+                    }
+                }
+                val targetId = frontCameraId ?: cameraManager.cameraIdList.firstOrNull()
+                if (targetId == null) {
+                    continuation.resume(null)
+                    return@suspendCancellableCoroutine
+                }
+
+                val handlerThread = HandlerThread("ClawbotRemoteCamera").apply { start() }
+                val backgroundHandler = Handler(handlerThread.looper)
+                val imageReader = ImageReader.newInstance(640, 480, ImageFormat.JPEG, 2)
+                val snapshotDir = File(context.filesDir, "clawbot_snapshots").apply { mkdirs() }
+                val targetFile = File(snapshotDir, "snapshot_$timestamp.jpg")
+
+                imageReader.setOnImageAvailableListener({ reader ->
+                    try {
+                        val image = reader.acquireLatestImage()
+                        if (image != null) {
+                            val buffer = image.planes[0].buffer
+                            val bytes = ByteArray(buffer.remaining())
+                            buffer.get(bytes)
+                            FileOutputStream(targetFile).use { it.write(bytes) }
+                            image.close()
+                            handlerThread.quitSafely()
+                            if (continuation.isActive) continuation.resume(targetFile)
+                        }
+                    } catch (_: Exception) {
+                        handlerThread.quitSafely()
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                }, backgroundHandler)
+
+                cameraManager.openCamera(targetId, object : CameraDevice.StateCallback() {
+                    override fun onOpened(camera: CameraDevice) {
+                        try {
+                            @Suppress("DEPRECATION")
+                            camera.createCaptureSession(
+                                listOf(imageReader.surface),
+                                object : CameraCaptureSession.StateCallback() {
+                                    override fun onConfigured(session: CameraCaptureSession) {
+                                        try {
+                                            val captureBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                                                addTarget(imageReader.surface)
+                                                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                                            }
+                                            session.capture(captureBuilder.build(), null, backgroundHandler)
+                                        } catch (_: Exception) {
+                                            camera.close()
+                                            handlerThread.quitSafely()
+                                            if (continuation.isActive) continuation.resume(null)
+                                        }
+                                    }
+
+                                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                                        camera.close()
+                                        handlerThread.quitSafely()
+                                        if (continuation.isActive) continuation.resume(null)
+                                    }
+                                },
+                                backgroundHandler
+                            )
+                        } catch (_: Exception) {
+                            camera.close()
+                            handlerThread.quitSafely()
+                            if (continuation.isActive) continuation.resume(null)
+                        }
+                    }
+
+                    override fun onDisconnected(camera: CameraDevice) {
+                        camera.close()
+                        handlerThread.quitSafely()
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+
+                    override fun onError(camera: CameraDevice, error: Int) {
+                        camera.close()
+                        handlerThread.quitSafely()
+                        if (continuation.isActive) continuation.resume(null)
+                    }
+                }, backgroundHandler)
+            } catch (_: SecurityException) {
+                if (continuation.isActive) continuation.resume(null)
+            } catch (e: Exception) {
+                Log.w(TAG, "Remote camera capture error: ${e.message}")
+                if (continuation.isActive) continuation.resume(null)
+            }
+        }
+
+    private fun postRemoteSnapshotNotification(context: Context, photoFile: File, timestamp: String) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channelId = "jarvis_clawbot_channel"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(channelId, "Agentra Clawbot Gateway", NotificationManager.IMPORTANCE_DEFAULT)
+            )
+        }
+        val bitmap: Bitmap? = runCatching { BitmapFactory.decodeFile(photoFile.absolutePath) }.getOrNull()
+        val builder = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setContentTitle("Agentra Clawbot Remote Snapshot")
+            .setContentText("Snapshot captured at $timestamp")
+            .setAutoCancel(true)
+        if (bitmap != null) {
+            builder.setLargeIcon(bitmap)
+            builder.setStyle(NotificationCompat.BigPictureStyle().bigPicture(bitmap))
+        }
+        nm.notify(SNAPSHOT_NOTIFICATION_ID, builder.build())
     }
 
     private fun sendTelegramPhoto(
@@ -304,14 +557,14 @@ object ClawbotTelegramGateway {
         return try {
             val url = "https://api.telegram.org/bot$botToken/sendPhoto"
             val mediaType = "image/jpeg".toMediaType()
-            val multipartBody = okhttp3.MultipartBody.Builder()
-                .setType(okhttp3.MultipartBody.FORM)
+            val multipartBody = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
                 .addFormDataPart("chat_id", chatId)
                 .addFormDataPart("caption", caption)
                 .addFormDataPart(
                     "photo",
                     photoFile.name,
-                    okhttp3.RequestBody.create(mediaType, photoFile)
+                    photoFile.asRequestBody(mediaType)
                 )
                 .build()
             val req = Request.Builder().url(url).post(multipartBody).build()

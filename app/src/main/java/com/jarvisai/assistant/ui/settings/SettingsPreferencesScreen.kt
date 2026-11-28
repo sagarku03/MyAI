@@ -570,6 +570,7 @@ private fun MainSettingsMenu(
         LLMProvider.ANTIGRAVITY -> "Antigravity"
         LLMProvider.GEMINI_API -> "Gemini API"
         LLMProvider.CACTUS_LOCAL -> "Cactus Offline"
+        LLMProvider.OLLAMA_LOCAL -> "Ollama Local"
     }
 
     SettingsRowList(

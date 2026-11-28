@@ -106,7 +106,8 @@ fun ApiSettingsScreen(
     onSelectTextModel: (String) -> Unit,
     onSelectVoiceModel: (String) -> Unit,
     onSelectScreenOperatorModel: (String) -> Unit = onSelectTextModel,
-    onSelectRouterModel: (String) -> Unit = {}
+    onSelectRouterModel: (String) -> Unit = {},
+    onSelectOllamaProvider: (String) -> Unit = {}
 ) {
     var apiKeyInput by remember(currentApiKey) { mutableStateOf(currentApiKey) }
     var isKeyVisible by remember { mutableStateOf(false) }
@@ -773,8 +774,35 @@ fun ApiSettingsScreen(
                             Text(
                                 text = ollamaFeedbackMessage.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (ollamaFeedbackMessage?.startsWith("Handshake") == true) Color(0xFF10B981) else Color(0xFFF59E0B),
-                                fontWeight = FontWeight.SemiBold
+                                color = if (ollamaFeedbackMessage?.startsWith("Handshake") == true || ollamaFeedbackMessage?.contains("set as active") == true) Color(0xFF10B981) else Color(0xFFF59E0B),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                val targetModel = ollamaModelInput.trim().ifBlank { "llama3.2" }
+                                com.jarvisai.assistant.service.OllamaLocalLlmBridge.saveConfig(
+                                    context = context,
+                                    endpointUrl = ollamaUrlInput.trim(),
+                                    modelName = targetModel
+                                )
+                                onSelectOllamaProvider(targetModel)
+                                ollamaFeedbackMessage = "Ollama ($targetModel) set as active Text Chat engine!"
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = JarvisElectricBlue,
+                                contentColor = Color.White
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("btn_activate_ollama_provider")
+                        ) {
+                            Text(
+                                text = "Use Ollama ($ollamaModelInput) as Active Chat Provider",
+                                fontWeight = FontWeight.ExtraBold
                             )
                         }
                     }

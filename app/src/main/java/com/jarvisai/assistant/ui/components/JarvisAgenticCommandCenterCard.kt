@@ -76,14 +76,12 @@ import com.jarvisai.assistant.service.CrossAppScratchpadResult
 import com.jarvisai.assistant.service.FormFillSessionState
 import com.jarvisai.assistant.service.HighRiskGateRequest
 import com.jarvisai.assistant.service.JarvisAccessibilityService
-import com.jarvisai.assistant.service.OverlayHudState
 
 @Composable
 fun JarvisAgenticCommandCenterCard(
     agenticStepLogs: List<AgenticStepLog> = emptyList(),
     isAgenticLoopRunning: Boolean = false,
     detectedBadges: List<JarvisAccessibilityService.SetOfMarkBadge> = emptyList(),
-    overlayHudState: OverlayHudState = OverlayHudState(),
     activeReplyables: List<CachedNotificationReplyAction> = emptyList(),
     activeFormSession: FormFillSessionState? = null,
     lastScratchpadResult: CrossAppScratchpadResult? = null,
@@ -93,7 +91,6 @@ fun JarvisAgenticCommandCenterCard(
     onRunAutonomousGoal: (String) -> Unit = {},
     onScanSetOfMarkBadges: () -> Unit = {},
     onTapSetOfMarkBadge: (Int) -> Unit = {},
-    onToggleOverlayHud: (Boolean) -> Unit = {},
     onSendInlineReply: (String, String) -> Unit = { _, _ -> },
     onAutoFillScreenForm: () -> Unit = {},
     onRunCrossAppBridge: (String, String) -> Unit = { _, _ -> },
@@ -337,104 +334,56 @@ fun JarvisAgenticCommandCenterCard(
                 }
             }
 
-            // FEATURE 2 & FEATURE 3: Vision Set-of-Mark Screen Tapping + Floating Cyber-HUD Overlay
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            // FEATURE 2: Vision Set-of-Mark Screen Tapping
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(LiquidGlassPill.copy(alpha = 0.48f))
+                    .border(1.dp, SoftLavenderGlow.copy(alpha = 0.30f), RoundedCornerShape(20.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Feature 2: Vision Set-of-Mark Tapping
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(LiquidGlassPill.copy(alpha = 0.48f))
-                        .border(1.dp, SoftLavenderGlow.copy(alpha = 0.30f), RoundedCornerShape(20.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(Icons.Default.CenterFocusStrong, contentDescription = null, tint = SoftLavenderGlow, modifier = Modifier.size(17.dp))
-                        Text("2. Set-of-Mark Tap", color = TextPureWhite, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                    Text(
-                        text = "${detectedBadges.size} interactive screen badges",
-                        color = TextLavenderMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(RoyalPurplePrimary.copy(alpha = 0.35f))
-                                .border(1.dp, SoftLavenderGlow.copy(alpha = 0.50f), RoundedCornerShape(999.dp))
-                                .clickable { onScanSetOfMarkBadges() }
-                                .padding(vertical = 8.dp)
-                                .testTag("btn_scan_som_badges"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("Scan", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(ElectricOrchid.copy(alpha = 0.35f))
-                                .border(1.dp, Color.White.copy(alpha = 0.40f), RoundedCornerShape(999.dp))
-                                .clickable { onTapSetOfMarkBadge(1) }
-                                .padding(vertical = 8.dp)
-                                .testTag("btn_tap_som_badge_1"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("Tap #1", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-                        }
-                    }
+                    Icon(Icons.Default.CenterFocusStrong, contentDescription = null, tint = SoftLavenderGlow, modifier = Modifier.size(17.dp))
+                    Text("2. Set-of-Mark Tap", color = TextPureWhite, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                 }
-
-                // Feature 3: System-Wide Floating Cyber-HUD Bubble
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(LiquidGlassPill.copy(alpha = 0.48f))
-                        .border(1.dp, SoftLavenderGlow.copy(alpha = 0.30f), RoundedCornerShape(20.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                Text(
+                    text = "${detectedBadges.size} interactive screen badges",
+                    color = TextLavenderMuted,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(RoyalPurplePrimary.copy(alpha = 0.35f))
+                            .border(1.dp, SoftLavenderGlow.copy(alpha = 0.50f), RoundedCornerShape(999.dp))
+                            .clickable { onScanSetOfMarkBadges() }
+                            .padding(vertical = 8.dp)
+                            .testTag("btn_scan_som_badges"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(Icons.Default.BubbleChart, contentDescription = null, tint = SoftLavenderGlow, modifier = Modifier.size(17.dp))
-                            Text("3. Live Pill", color = TextPureWhite, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                        }
-                        Switch(
-                            checked = overlayHudState.isOverlayActive,
-                            onCheckedChange = onToggleOverlayHud,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = Color.White,
-                                checkedTrackColor = RoyalPurplePrimary
-                            ),
-                            modifier = Modifier.testTag("switch_floating_cyber_hud")
-                        )
+                        Text("Scan", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                     }
-                    Text(
-                        text = overlayHudState.currentStepDetail,
-                        color = TextLavenderMuted,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ElectricOrchid.copy(alpha = 0.35f))
+                            .border(1.dp, Color.White.copy(alpha = 0.40f), RoundedCornerShape(999.dp))
+                            .clickable { onTapSetOfMarkBadge(1) }
+                            .padding(vertical = 8.dp)
+                            .testTag("btn_tap_som_badge_1"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Tap #1", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    }
                 }
             }
 
@@ -792,82 +741,5 @@ private fun TeleportChip(
             fontSize = 11.sp,
             fontWeight = FontWeight.ExtraBold
         )
-    }
-}
-
-@Composable
-fun JarvisInAppCyberHudBanner(
-    hudState: OverlayHudState,
-    onQuickVoiceClick: () -> Unit,
-    onCloseHud: () -> Unit
-) {
-    if (!hudState.isOverlayActive) return
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(999.dp))
-            .background(LiquidGlassElevated.copy(alpha = 0.96f))
-            .border(1.5.dp, RoyalPurplePrimary, RoundedCornerShape(999.dp))
-            .padding(horizontal = 16.dp, vertical = 9.dp)
-            .testTag("in_app_cyber_hud_banner"),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            Icon(
-                imageVector = Icons.Default.BubbleChart,
-                contentDescription = null,
-                tint = SoftLavenderGlow,
-                modifier = Modifier.size(18.dp)
-            )
-            Column {
-                Text(
-                    text = hudState.currentHeadline,
-                    color = SoftLavenderGlow,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = hudState.currentStepDetail,
-                    color = TextPureWhite,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(RoyalPurplePrimary.copy(alpha = 0.32f))
-                    .border(1.dp, SoftLavenderGlow, RoundedCornerShape(999.dp))
-                    .clickable(onClick = onQuickVoiceClick)
-                    .padding(horizontal = 12.dp, vertical = 5.dp)
-            ) {
-                Text("Voice", color = TextPureWhite, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(StatusRoseRed.copy(alpha = 0.22f))
-                    .border(1.dp, StatusRoseRed, RoundedCornerShape(999.dp))
-                    .clickable(onClick = onCloseHud)
-                    .padding(horizontal = 12.dp, vertical = 5.dp)
-            ) {
-                Text("Hide", color = StatusRoseRed, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-            }
-        }
     }
 }

@@ -148,9 +148,7 @@ import com.jarvisai.assistant.agent.ActiveCodingAgent
 import com.jarvisai.assistant.core.SuperJarvisOrchestrator
 import com.jarvisai.assistant.ide.IdeScreen
 import com.jarvisai.assistant.security.ManageSpaceActivity
-import com.jarvisai.assistant.service.JarvisOverlayHudService
 import com.jarvisai.assistant.terminal.LocalEnvironmentManager
-import com.jarvisai.assistant.ui.bubble.FloatingBubbleService
 import com.jarvisai.assistant.ui.chat.SlashCommandOverlay
 import com.jarvisai.assistant.ui.claude.ClaudePendingCommand
 import com.jarvisai.assistant.ui.claude.ClaudePermissionPanel
@@ -459,7 +457,6 @@ fun JarvisApp(viewModel: JarvisViewModel) {
     val agenticStepLogs by viewModel.agenticStepLogs.collectAsStateWithLifecycle()
     val isAgenticLoopRunning by viewModel.isAgenticLoopRunning.collectAsStateWithLifecycle()
     val detectedBadges by viewModel.detectedSetOfMarkBadges.collectAsStateWithLifecycle()
-    val overlayHudState by viewModel.overlayHudState.collectAsStateWithLifecycle()
     val activeReplyables by viewModel.activeReplyables.collectAsStateWithLifecycle()
     val activeFormSession by viewModel.activeFormSession.collectAsStateWithLifecycle()
     val lastScratchpadResult by viewModel.lastScratchpadResult.collectAsStateWithLifecycle()
@@ -669,6 +666,15 @@ fun JarvisApp(viewModel: JarvisViewModel) {
             if (req.switchToBrowser && activeScreen != "browser") {
                 previousActiveScreen = activeScreen
                 activeScreen = "browser"
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        com.jarvisai.assistant.terminal.WorkspaceSyncManager.pendingNavigateRoute.collect { route ->
+            if (route.isNotBlank() && route != activeScreen) {
+                previousActiveScreen = activeScreen
+                activeScreen = route
             }
         }
     }
@@ -892,23 +898,6 @@ fun JarvisApp(viewModel: JarvisViewModel) {
         com.jarvisai.assistant.ui.components.discoverAvailableWorkspaces(context, activeWorkspacePath)
     }
 
-    fun toggleFloatingChatHeadBubble() {
-        if (Settings.canDrawOverlays(context)) {
-            val active = FloatingBubbleService.toggle(context)
-            Toast.makeText(
-                context,
-                if (active) "Floating ChatHead Bubble enabled" else "Floating ChatHead Bubble stopped",
-                Toast.LENGTH_SHORT
-            ).show()
-        } else {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:${context.packageName}")
-            )
-            context.startActivity(intent)
-        }
-    }
-
     fun triggerUpdateCheck() {
         if (isCheckingForUpdates) return
         isCheckingForUpdates = true
@@ -1094,9 +1083,6 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                             "artifacts" -> {
                                 showArtifactsDrawer = true
                             }
-                            "floating_bubble" -> {
-                                toggleFloatingChatHeadBubble()
-                            }
                             "onboarding" -> {
                                 showOnboardingWizard = true
                             }
@@ -1214,16 +1200,13 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 previousActiveScreen = activeScreen
                                 activeScreen = if (activeScreen == "ide") "home" else "ide"
                             },
-                            onOverlayHudClick = {
-                                if (Settings.canDrawOverlays(context)) {
-                                    JarvisOverlayHudService.toggleHud(context)
-                                } else {
-                                    val intent = Intent(
-                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                        Uri.parse("package:${context.packageName}")
-                                    )
-                                    context.startActivity(intent)
-                                }
+                            onNavigateToDashboardDeck = {
+                                previousActiveScreen = activeScreen
+                                activeScreen = if (activeScreen == "dashboard_deck") "home" else "dashboard_deck"
+                            },
+                            onNavigateToAgentHub = {
+                                previousActiveScreen = activeScreen
+                                activeScreen = if (activeScreen == "agent_hub") "home" else "agent_hub"
                             },
                             serverStatus = localServerStatus,
                             userEmail = antigravityUserEmail,
@@ -1367,10 +1350,6 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                         "/antigravity" -> {
                                             promptInput = ""
                                             showAntigravityLoginDialog = true
-                                        }
-                                        "/bubble" -> {
-                                            promptInput = ""
-                                            toggleFloatingChatHeadBubble()
                                         }
                                         "/skills" -> {
                                             promptInput = ""
@@ -1524,6 +1503,12 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 onModelSelect = { modelId, displayName ->
                                     activeModelName = displayName
                                     when {
+                                        modelId.startsWith("ollama:", ignoreCase = true) -> {
+                                            localTerminalAgentOverride = null
+                                            viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.OLLAMA_LOCAL)
+                                            viewModel.updateTextModel(modelId)
+                                            orchestrator.agentOrchestrator.selectAgent(ActiveCodingAgent.GEMINI_DIRECT)
+                                        }
                                         modelId.startsWith("cactus:", ignoreCase = true) -> {
                                             localTerminalAgentOverride = null
                                             viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.CACTUS_LOCAL)
@@ -1651,7 +1636,6 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                             }
                                             attachedNow.isEmpty() && cleanPrompt == "/artifacts" -> showArtifactsDrawer = true
                                             attachedNow.isEmpty() && cleanPrompt == "/antigravity" -> showAntigravityLoginDialog = true
-                                            attachedNow.isEmpty() && cleanPrompt == "/bubble" -> toggleFloatingChatHeadBubble()
                                             attachedNow.isEmpty() && cleanPrompt.startsWith("/git") -> {
                                                 coroutineScope.launch {
                                                     orchestrator.executeTerminalCommand("git status")
@@ -2877,7 +2861,14 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                     onSelectTextModel = { viewModel.updateTextModel(it) },
                                     onSelectVoiceModel = { viewModel.updateVoiceModel(it) },
                                     onSelectScreenOperatorModel = { viewModel.updateScreenOperatorModel(it) },
-                                    onSelectRouterModel = { viewModel.updateRouterModel(it) }
+                                    onSelectRouterModel = { viewModel.updateRouterModel(it) },
+                                    onSelectOllamaProvider = { rawOllamaModel ->
+                                        val cleanOllama = rawOllamaModel.trim().ifBlank { "llama3.2" }
+                                        activeModelName = "Ollama • $cleanOllama"
+                                        localTerminalAgentOverride = null
+                                        viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.OLLAMA_LOCAL)
+                                        viewModel.updateTextModel("ollama:$cleanOllama")
+                                    }
                                 )
                             }
 
@@ -2940,7 +2931,6 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                     onUpdateVoiceSpeed = { viewModel.updateVoiceSpeed(it) },
                                     onUpdateVoicePitch = { viewModel.updateVoicePitch(it) },
                                     onUpdateAutoSpeakChat = { viewModel.updateAutoSpeakChatReplies(it) },
-                                    onUpdateFloatingOverlay = { viewModel.updateFloatingOverlayEnabled(it) },
                                     onUpdateThemeMode = { viewModel.updateThemeMode(it) },
                                     onUpdateThemePalette = { viewModel.updateThemePalette(it) },
                                     onUpdateThemeDisplayMode = { viewModel.updateThemeDisplayMode(it) },
@@ -3096,7 +3086,6 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 agenticStepLogs = agenticStepLogs,
                                 isAgenticLoopRunning = isAgenticLoopRunning,
                                 detectedBadges = detectedBadges,
-                                overlayHudState = overlayHudState,
                                 activeReplyables = activeReplyables,
                                 activeFormSession = activeFormSession,
                                 lastScratchpadResult = lastScratchpadResult,
@@ -3106,7 +3095,6 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 onRunAutonomousGoal = { viewModel.runAutonomousAgentGoal(it) },
                                 onScanSetOfMarkBadges = { viewModel.scanSetOfMarkBadges() },
                                 onTapSetOfMarkBadge = { viewModel.executeVisionSetOfMarkTap(badgeId = it) },
-                                onToggleOverlayHud = { viewModel.toggleFloatingCyberHud(it) },
                                 onSendInlineReply = { sender, msg -> viewModel.sendBackgroundNotificationReply(sender, msg) },
                                 onAutoFillScreenForm = { viewModel.scanAndAutoFillScreenForm() },
                                 onRunCrossAppBridge = { lang, app -> viewModel.executeCrossAppDataBridge(lang, app) },
@@ -3561,6 +3549,9 @@ private fun resolveTopBarModelDisplay(
     val rawAgyId = clean.removePrefix("agy:")
     val bare = rawAgyId.lowercase()
     return when {
+        provider == com.jarvisai.assistant.model.LLMProvider.OLLAMA_LOCAL || clean.startsWith("ollama:", ignoreCase = true) -> {
+            "Ollama • ${clean.removePrefix("ollama:").ifBlank { "llama3.2" }}"
+        }
         provider == com.jarvisai.assistant.model.LLMProvider.CACTUS_LOCAL || clean.startsWith("cactus:", ignoreCase = true) -> {
             val spec = com.jarvisai.assistant.cactus.CactusModelCatalog.findById(clean)
             "Cactus • ${spec?.displayName ?: clean.removePrefix("cactus:")}"

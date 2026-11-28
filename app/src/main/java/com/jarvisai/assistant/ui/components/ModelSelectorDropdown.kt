@@ -58,6 +58,7 @@ fun ModelSelectorDropdown(
     val themeColors = com.example.ui.theme.JarvisTheme.colors
     val cactusStatus by com.jarvisai.assistant.cactus.CactusNativeRuntime.status.collectAsState()
     val cactusModelStates by com.jarvisai.assistant.cactus.CactusNativeRuntime.modelStates.collectAsState()
+    val ollamaConfig by com.jarvisai.assistant.service.OllamaLocalLlmBridge.config.collectAsState()
     val tierBadgeLabel = remember(antigravityTier) {
         formatAntigravityTierBadge(antigravityTier)
     }
@@ -365,6 +366,18 @@ fun ModelSelectorDropdown(
             }
         )
 
+        ModelMenuItem(
+            title = "Ollama Local (${ollamaConfig.modelName.ifBlank { "llama3.2" }})",
+            subtitle = "Local server • ${ollamaConfig.endpointUrl}",
+            badge = if (ollamaConfig.isOnline) "Online" else ":11434",
+            badgeColor = if (ollamaConfig.isOnline) themeColors.statusEmerald else themeColors.textMuted,
+            onClick = {
+                val m = ollamaConfig.modelName.ifBlank { "llama3.2" }
+                onModelSelect("ollama:$m", "Ollama • $m")
+                onDismissRequest()
+            }
+        )
+
         HorizontalDivider(color = themeColors.divider, modifier = Modifier.padding(vertical = 4.dp))
 
         // --- SECTION 3: CODING AGENTS ---
@@ -421,9 +434,11 @@ fun formatCompactModelTitle(rawDisplayName: String): String {
         .replace("☁️ Antigravity • ", "")
         .replace("⚡ Google AI Studio • ", "")
         .replace("🌵 Cactus • ", "")
+        .replace("🦙 Ollama • ", "")
         .replace("Antigravity • ", "")
         .replace("Google AI Studio • ", "")
         .replace("Cactus • ", "")
+        .replace("Ollama • ", "")
         .replace("☁️ ", "")
         .replace("⚡ ", "")
         .replace("🌵 ", "")

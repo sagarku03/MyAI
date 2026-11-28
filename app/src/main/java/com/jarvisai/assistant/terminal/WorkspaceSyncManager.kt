@@ -6,8 +6,11 @@ import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
@@ -33,6 +36,9 @@ object WorkspaceSyncManager {
 
     private val _pendingOpenFile = MutableStateFlow<String?>(null)
     val pendingOpenFile: StateFlow<String?> = _pendingOpenFile.asStateFlow()
+
+    private val _pendingNavigateRoute = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val pendingNavigateRoute: SharedFlow<String> = _pendingNavigateRoute.asSharedFlow()
 
     private var activeObserver: FileObserver? = null
     private var watchedDirectory: File? = null
@@ -91,6 +97,12 @@ object WorkspaceSyncManager {
 
     fun clearPendingOpenFile() {
         _pendingOpenFile.value = null
+    }
+
+    fun requestNavigateRoute(route: String) {
+        if (route.isNotBlank()) {
+            _pendingNavigateRoute.tryEmit(route.trim())
+        }
     }
 
     /**

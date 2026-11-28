@@ -28,7 +28,7 @@ data class ToolDefinition(
  *   3. `control_device_hardware`      -> Controls `bluetooth`, `wifi`, `hotspot`, `mobile_data`, `flashlight`, `volume`, `brightness`.
  *   4. `inspect_live_screen`          -> Returns active foreground package, window title, and visible UI elements.
  *   5. `send_communication_message`   -> Direct auto-send across `whatsapp`, `telegram`, or `sms`.
- *   6. `trigger_tactical_superpower`  -> Triggers `sentry_mode`, `airspace_radar`, `air_gestures`, `code_black`, `optical_solver`.
+ *   6. `trigger_tactical_superpower`  -> Triggers `airspace_radar`, `air_gestures`, `optical_solver`.
  *   7. `query_memory_vault`           -> Queries user profile, operator facts, and learned skills from the memory vault.
  *   8. `stop_or_undo_action`          -> Emergency halt and rollback for any running task.
  */
@@ -88,7 +88,6 @@ object ToolRegistry {
     const val TOOL_OPEN_PHONE_DIALER = "open_phone_dialer"
     const val TOOL_OPEN_SPOTIFY_MUSIC = "open_spotify_music"
     const val TOOL_TAP_SET_OF_MARK_BADGE = "tap_set_of_mark_badge"
-    const val TOOL_CONTROL_FLOATING_HUD = "control_floating_hud"
     const val TOOL_REPLY_TO_NOTIFICATION = "reply_to_notification"
     const val TOOL_FILL_SCREEN_FORM = "fill_screen_form"
     const val TOOL_CROSS_APP_SCREEN_BRIDGE = "cross_app_screen_bridge"
@@ -97,7 +96,6 @@ object ToolRegistry {
     const val TOOL_DEEP_LINK_TELEPORT = "deep_link_teleport"
     const val TOOL_EXECUTE_TERMUX_COMMAND = "execute_termux_command"
     const val TOOL_ANSWER_OR_END_CALL = "answer_or_end_call"
-    const val TOOL_TRIGGER_WATCHMAN_ALERT = "trigger_watchman_alert"
     const val TOOL_REPLY_TO_VOICE_NOTE = "reply_to_voice_note"
     const val TOOL_EXECUTE_BUILTIN_MACRO = "execute_builtin_macro"
     const val TOOL_OPEN_IN_APP_BROWSER = "open_in_app_browser"
@@ -119,7 +117,6 @@ object ToolRegistry {
     const val TOOL_GHOST_PILOT_GESTURE = "execute_ghost_pilot_gesture"
     const val TOOL_SCAN_OVERHEAD_AIRCRAFT = "scan_overhead_aircraft"
     const val TOOL_CONFIGURE_AIR_GESTURES = "configure_proximity_air_gestures"
-    const val TOOL_SET_SENTRY_MODE = "set_accelerometer_sentry_mode"
     const val TOOL_QUERY_OLLAMA_LOCAL_LLM = "query_ollama_local_llm"
 
     /**
@@ -242,7 +239,7 @@ object ToolRegistry {
         // 6. trigger_tactical_superpower
         ToolDefinition(
             name = TOOL_TRIGGER_TACTICAL_SUPERPOWER,
-            description = "Triggers a specialized JARVIS tactical hardware or security superpower: sentry_mode (accelerometer anti-theft watchdog), airspace_radar (live ADS-B overhead aircraft radar), air_gestures (proximity wave gestures), code_black (full cyber security audit & red-alert lock), or optical_solver (on-screen visual problem & OCR solver).",
+            description = "Triggers a specialized JARVIS tactical superpower: airspace_radar (live ADS-B overhead aircraft radar), air_gestures (proximity wave gestures), or optical_solver (opens CameraX Optical Math/Code/Bill Solver and performs live visual screen analysis).",
             riskLevel = ToolRiskLevel.LOW_RISK,
             parameterSchema = JSONObject().apply {
                 put("type", "OBJECT")
@@ -252,13 +249,11 @@ object ToolRegistry {
                         put(
                             "enum",
                             JSONArray()
-                                .put("sentry_mode")
                                 .put("airspace_radar")
                                 .put("air_gestures")
-                                .put("code_black")
                                 .put("optical_solver")
                         )
-                        put("description", "Tactical superpower to activate: 'sentry_mode', 'airspace_radar', 'air_gestures', 'code_black', or 'optical_solver'.")
+                        put("description", "Tactical superpower to activate: 'airspace_radar', 'air_gestures', or 'optical_solver'.")
                     })
                 })
                 put("required", JSONArray().put("superpower"))

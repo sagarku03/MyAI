@@ -81,7 +81,6 @@ object IntentRouter {
         "LIVE_VOICE_CONTROL",
         "AGENTIC_REACT_GOAL",
         "VISION_SET_OF_MARK_TAP",
-        "FLOATING_HUD_CONTROL",
         "NOTIFICATION_INLINE_REPLY",
         "CONVERSATIONAL_FORM_FILL",
         "CROSS_APP_DATA_BRIDGE",
@@ -465,21 +464,6 @@ object IntentRouter {
                 rawUtterance = clean,
                 normalizedUtterance = normalized,
                 targetAppOrSetting = normalized
-            )
-        }
-
-        // 2F. Floating Cyber-HUD Overlay
-        if (lower.contains("floating hud") || lower.contains("folding hud") || lower.contains("folding hd") ||
-            lower.contains("floating hd") || lower.contains("floating bubble") || lower.contains("cyber hud") ||
-            lower.contains("overlay hud") || Regex("\\b(hud|folding\\s+hd)\\s+(on|off|chalu|band)\\b").containsMatchIn(lower)
-        ) {
-            val turnOff = hasTurnOffVerb(lower)
-            return RoutedCommandIntent(
-                category = IntentCategory.AGENTIC_GOAL,
-                actionName = "FLOATING_HUD_CONTROL",
-                rawUtterance = clean,
-                normalizedUtterance = normalized,
-                enableState = !turnOff
             )
         }
 

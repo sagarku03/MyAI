@@ -240,6 +240,8 @@ class LiveVoiceForegroundService : Service() {
         // Always call startForeground() first before any potential stopSelf() branch
         promoteToForegroundSafely(includeProjection = includeProjection)
         acquirePartialWakeLockIfNeeded()
+        ChargingTelemetryManager.register(this)
+        ClawbotTelegramGateway.autoStartIfEnabled(this)
         hasHandledStartCommand = true
         isPendingForegroundStart = false
 
@@ -761,9 +763,7 @@ class LiveVoiceForegroundService : Service() {
         stateObserverJob?.cancel()
         removeFloatingOverlay()
         releasePartialWakeLock()
-        ChargingTelemetryManager.onDestroy(this)
         ProximityAirGestureManager.onDestroy()
-        AccelerometerSentryManager.onDestroy()
         if (activeInstance === this) {
             activeInstance = null
         }

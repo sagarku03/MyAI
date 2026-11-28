@@ -279,6 +279,25 @@ class JarvisAccessibilityService : AccessibilityService() {
 
             if (_isRecordingDemonstration.value && !isJarvisOverlayPkg) {
                 when (eventType) {
+                    AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                        if (pkg.isNotBlank() && !pkg.equals("com.android.systemui", ignoreCase = true)) {
+                            val appLabel = runCatching {
+                                val ai = packageManager.getApplicationInfo(pkg, 0)
+                                packageManager.getApplicationLabel(ai).toString()
+                            }.getOrDefault(pkg)
+                            val lastStep = _recordedDemonstrationSteps.value.lastOrNull()
+                            if (lastStep?.type != com.jarvisai.assistant.model.WorkflowActionType.OPEN_APP || lastStep.param1 != pkg) {
+                                recordDemonstrationAction(
+                                    com.jarvisai.assistant.model.WorkflowAction(
+                                        type = com.jarvisai.assistant.model.WorkflowActionType.OPEN_APP,
+                                        title = "Open $appLabel",
+                                        param1 = pkg,
+                                        param2 = appLabel
+                                    )
+                                )
+                            }
+                        }
+                    }
                     AccessibilityEvent.TYPE_VIEW_CLICKED -> {
                         val label = event.text?.joinToString(" ")?.trim().orEmpty()
                             .ifBlank { event.contentDescription?.toString()?.trim().orEmpty() }
@@ -292,6 +311,29 @@ class JarvisAccessibilityService : AccessibilityService() {
                                     param2 = viewId
                                 )
                             )
+                        }
+                    }
+                    AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED -> {
+                        val typedText = event.text?.joinToString("")?.trim().orEmpty()
+                        val viewId = try { event.source?.viewIdResourceName.orEmpty() } catch (_: Throwable) { "" }
+                        if (typedText.isNotBlank()) {
+                            val steps = _recordedDemonstrationSteps.value.toMutableList()
+                            val last = steps.lastOrNull()
+                            val updatedAction = com.jarvisai.assistant.model.WorkflowAction(
+                                type = com.jarvisai.assistant.model.WorkflowActionType.TYPE_TEXT,
+                                title = "Type '${typedText.take(36)}'",
+                                param1 = typedText,
+                                param2 = viewId
+                            )
+                            if (last != null &&
+                                last.type == com.jarvisai.assistant.model.WorkflowActionType.TYPE_TEXT &&
+                                last.param2 == viewId
+                            ) {
+                                steps[steps.lastIndex] = updatedAction
+                                _recordedDemonstrationSteps.value = steps
+                            } else {
+                                recordDemonstrationAction(updatedAction)
+                            }
                         }
                     }
                     AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
@@ -1094,7 +1136,7 @@ class JarvisAccessibilityService : AccessibilityService() {
             ) {
                 return true
             }
-            if (activeInstance != null || AutomationAccessibilityService.instance != null) return true
+            if (activeInstance != null) return true
             return isAccessibilityActiveInManager(context)
         }
 
@@ -1133,7 +1175,7 @@ class JarvisAccessibilityService : AccessibilityService() {
                 }
                 return node
             }
-            val service = activeInstance ?: return AutomationAccessibilityService.instance?.getRootNode()
+            val service = activeInstance ?: return null
             return try {
                 val activeRoot = service.rootInActiveWindow
                 val activePkg = activeRoot?.packageName?.toString().orEmpty()

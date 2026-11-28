@@ -1,9 +1,13 @@
 package com.jarvisai.assistant.service
 
+import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Process
 import android.provider.AlarmClock
+import android.provider.Settings
 import com.jarvisai.assistant.model.ProceduralHudMode
 import com.jarvisai.assistant.ui.components.ProceduralHudModeState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,7 +23,8 @@ data class ChronosWellnessReport(
     val isSocialOrReelsApp: Boolean,
     val fatigueLevel: String, // OPTIMAL, MODERATE_EYE_STRAIN, HIGH_FATIGUE_LATE_NIGHT
     val overdriveModeEnabled: Boolean,
-    val spokenHinglishIntervention: String
+    val spokenHinglishIntervention: String,
+    val usageAccessGranted: Boolean = false
 )
 
 /**
@@ -61,11 +66,35 @@ object ChronosFocusGuardian {
         return msg
     }
 
+    fun hasUsageStatsPermission(context: Context): Boolean {
+        return try {
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun openUsageAccessSettings(context: Context) {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+
     fun evaluateScreenFatigueAndWellness(context: Context): ChronosWellnessReport {
         ProceduralHudModeState.setMode(ProceduralHudMode.CHRONOS_GUARDIAN)
         val cal = Calendar.getInstance()
         val hour24 = cal.get(Calendar.HOUR_OF_DAY)
         val isLateNight = hour24 >= 23 || hour24 in 0..4
+        val usageGranted = hasUsageStatsPermission(context)
 
         val elapsedSessionMins = ((System.currentTimeMillis() - sessionStartTimestampMs) / 60_000L)
             .toInt()
@@ -73,7 +102,7 @@ object ChronosFocusGuardian {
 
         // Query UsageStatsManager if permission is granted, otherwise use live session + Accessibility package
         val activePkg = JarvisAccessibilityService.getScreenContext(context).activePackageName
-            .ifBlank { queryTopUsagePackage(context) }
+            .ifBlank { if (usageGranted) queryTopUsagePackage(context) else "" }
             .ifBlank { context.packageName }
 
         val isReelsOrSocial = doomScrollPackages.any { activePkg.contains(it, ignoreCase = true) }
@@ -96,8 +125,13 @@ object ChronosFocusGuardian {
                     "Alert Boss! Focus Overdrive Mode on hai aur aap $activePkg par aa gaye hain. Chaliye wapas apne main goal par focus karte hain!"
             }
             else -> {
+                val usageNote = if (!usageGranted) {
+                    " (Full app screen-time tracking ke liye Usage Access permission ON karein)"
+                } else {
+                    ""
+                }
                 "OPTIMAL" to
-                    "Boss, Project Chronos Bio-Rhythm check complete: Active session $elapsedSessionMins min, focus state OPTIMAL hai."
+                    "Boss, Project Chronos Bio-Rhythm check complete: Active session $elapsedSessionMins min, focus state OPTIMAL hai.$usageNote"
             }
         }
 
@@ -109,7 +143,8 @@ object ChronosFocusGuardian {
             isSocialOrReelsApp = isReelsOrSocial,
             fatigueLevel = fatigueLevel,
             overdriveModeEnabled = _overdriveModeActive.value,
-            spokenHinglishIntervention = spokenHinglish
+            spokenHinglishIntervention = spokenHinglish,
+            usageAccessGranted = usageGranted
         )
         _lastReport.value = report
         return report

@@ -1788,13 +1788,6 @@ class ExampleRobolectricTest {
         assertTrue(somOutcome.executedSuccessfully)
         com.jarvisai.assistant.service.JarvisAccessibilityService.testCoordinateTapHandler = null
 
-        // 3. FEATURE 3: System-Wide Floating Cyber-HUD Overlay
-        com.jarvisai.assistant.service.JarvisOverlayHudService.testCanDrawOverlaysOverride = true
-        val hudOutcome = actionManager.detectAndExecuteCommand("Jarvis, floating hud on karo")
-        assertTrue(hudOutcome.executedSuccessfully)
-        assertTrue(com.jarvisai.assistant.service.JarvisOverlayHudService.hudState.value.isOverlayActive)
-        com.jarvisai.assistant.service.JarvisOverlayHudService.testCanDrawOverlaysOverride = null
-
         // 4. FEATURE 4: Background Zero-Interruption Notification Auto-Reply Engine
         com.jarvisai.assistant.service.JarvisNotificationListenerService.registerTestReplyableNotification(
             senderTitle = "Rahul",
@@ -1907,24 +1900,6 @@ class ExampleRobolectricTest {
         )
         assertTrue(somScanOutcome.executed)
         assertTrue(somScanOutcome.responseJson.optBoolean("success"))
-
-        // 3. FEATURE 3: "Jarvis mera folding HUD on karo" (STT misrecognition of floating HUD -> folding HUD / folding hd)
-        val foldingHudIntent = com.jarvisai.assistant.service.IntentRouter.classifyCommand("Jarvis mera folding HUD on karo")
-        assertEquals(com.jarvisai.assistant.service.IntentCategory.AGENTIC_GOAL, foldingHudIntent.category)
-        assertEquals("FLOATING_HUD_CONTROL", foldingHudIntent.actionName)
-        assertEquals(true, foldingHudIntent.enableState)
-
-        val foldingHdIntent = com.jarvisai.assistant.service.IntentRouter.classifyCommand("mera folding hd on karo")
-        assertEquals(com.jarvisai.assistant.service.IntentCategory.AGENTIC_GOAL, foldingHdIntent.category)
-        assertEquals("FLOATING_HUD_CONTROL", foldingHdIntent.actionName)
-        assertEquals(true, foldingHdIntent.enableState)
-
-        val hudToolOutcome = toolExecutor.executeToolCall(
-            com.jarvisai.assistant.service.ToolRegistry.TOOL_CONTROL_FLOATING_HUD,
-            "call-3",
-            org.json.JSONObject().apply { put("action", "SHOW") }
-        )
-        assertTrue(hudToolOutcome.responseJson.has("spoken_hinglish"))
 
         // 4. FEATURE 4: Reply to Notification / Direct WhatsApp fallback via LiveAgentToolExecutor
         com.jarvisai.assistant.service.JarvisNotificationListenerService.registerTestReplyableNotification(

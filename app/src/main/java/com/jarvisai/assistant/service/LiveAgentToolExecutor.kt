@@ -20,7 +20,6 @@ import com.jarvisai.assistant.telephony.JarvisPhoneStateReceiver
 import com.jarvisai.assistant.telephony.JarvisTelephonyManager
 import com.jarvisai.assistant.termux.JarvisTermuxBridge
 import com.jarvisai.assistant.voicenote.JarvisVoiceNoteManager
-import com.jarvisai.assistant.watchman.JarvisWatchmanManager
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.flow.first
@@ -197,7 +196,6 @@ class LiveAgentToolExecutor(
                 "search_in_current_app" -> executeSearchInCurrentApp(callId, safeArgs)
                 ToolRegistry.TOOL_RUN_AUTONOMOUS_GOAL, "run_autonomous_goal", "autonomous_goal", "execute_agentic_goal" -> executeScreenOperatorGoal(callId, safeArgs)
                 ToolRegistry.TOOL_TAP_SET_OF_MARK_BADGE, "tap_badge", "tap_som_badge", "vision_tap" -> executeTapSetOfMarkBadge(callId, safeArgs)
-                ToolRegistry.TOOL_CONTROL_FLOATING_HUD, "toggle_floating_hud", "floating_hud", "control_hud" -> executeControlFloatingHud(callId, safeArgs)
                 ToolRegistry.TOOL_REPLY_TO_NOTIFICATION, "reply_notification", "notification_reply" -> executeReplyToNotification(callId, safeArgs)
                 ToolRegistry.TOOL_FILL_SCREEN_FORM, "fill_form", "auto_fill_form" -> executeFillScreenForm(callId, safeArgs)
                 ToolRegistry.TOOL_CROSS_APP_SCREEN_BRIDGE, "screen_bridge", "translate_screen", "summarize_screen" -> executeCrossAppScreenBridge(callId, safeArgs)
@@ -207,7 +205,6 @@ class LiveAgentToolExecutor(
                 ToolRegistry.TOOL_VOICE_UNDO_OR_STOP, "voice_undo", "agent_stop", "undo_last_action" -> executeStopOrUndoAction(callId, safeArgs)
                 ToolRegistry.TOOL_EXECUTE_TERMUX_COMMAND, "termux_command", "run_termux", "termux" -> executeTermuxCommand(callId, safeArgs)
                 ToolRegistry.TOOL_ANSWER_OR_END_CALL, "answer_call", "end_call", "reject_call", "telephony_control" -> executeAnswerOrEndCall(callId, safeArgs)
-                ToolRegistry.TOOL_TRIGGER_WATCHMAN_ALERT, "watchman_alert", "intruder_snapshot", "watchman" -> executeTriggerWatchmanAlert(callId, safeArgs)
                 ToolRegistry.TOOL_REPLY_TO_VOICE_NOTE, "voice_note_reply" -> executeReplyToVoiceNote(callId, safeArgs)
                 ToolRegistry.TOOL_EXECUTE_BUILTIN_MACRO, "builtin_macro", "run_macro" -> executeBuiltinMacro(callId, safeArgs)
                 ToolRegistry.TOOL_OPEN_IN_APP_BROWSER, "in_app_browser", "open_browser" -> executeOpenInAppBrowser(callId, safeArgs)
@@ -230,7 +227,6 @@ class LiveAgentToolExecutor(
                 ToolRegistry.TOOL_GHOST_PILOT_GESTURE, "ghost_pilot", "sub_pixel_gesture" -> executeGhostPilotGestureTool(callId, safeArgs)
                 ToolRegistry.TOOL_SCAN_OVERHEAD_AIRCRAFT, "adsb_radar", "aircraft_radar", "overhead_flights" -> executeScanOverheadAircraftTool(callId, safeArgs)
                 ToolRegistry.TOOL_CONFIGURE_AIR_GESTURES, "air_gestures", "proximity_gesture" -> executeConfigureAirGesturesTool(callId, safeArgs)
-                ToolRegistry.TOOL_SET_SENTRY_MODE, "sentry_mode", "arm_sentry" -> executeSetSentryModeTool(callId, safeArgs)
                 ToolRegistry.TOOL_UPDATE_CONSCIOUSNESS_VAULT, "consciousness_vault", "hermes_vault", "update_soul_md" -> executeUpdateConsciousnessVaultTool(callId, safeArgs)
                 ToolRegistry.TOOL_QUERY_OLLAMA_LOCAL_LLM, "ollama_llm", "local_ollama" -> executeQueryOllamaLocalLlmTool(callId, safeArgs)
                 ToolRegistry.TOOL_EXECUTE_PRIVATE_AGENT_OPERATOR, "private_agent_operator", "verified_operator" -> executePrivateAgentOperatorTool(callId, safeArgs)
@@ -2651,16 +2647,11 @@ class LiveAgentToolExecutor(
 
     /**
      * Primitive #6: `trigger_tactical_superpower`
-     * Parameters: `superpower` (Enum: `sentry_mode`, `airspace_radar`, `air_gestures`, `code_black`, `optical_solver`).
+     * Parameters: `superpower` (Enum: `airspace_radar`, `air_gestures`, `optical_solver`).
      */
     private suspend fun executeTriggerTacticalSuperpower(callId: String, args: JSONObject): ToolExecutionOutcome {
         val superpower = args.optString("superpower", args.optString("mode", "")).trim().lowercase()
         return when (superpower) {
-            "sentry_mode", "sentry" -> {
-                val armed = if (args.has("armed")) args.optBoolean("armed", true) else true
-                val res = executeSetSentryModeTool(callId, JSONObject().put("armed", armed))
-                res.copy(toolName = ToolRegistry.TOOL_TRIGGER_TACTICAL_SUPERPOWER)
-            }
             "airspace_radar", "adsb_radar", "radar" -> {
                 val radiusKm = args.optInt("radius_km", 150).coerceIn(30, 300)
                 val res = executeScanOverheadAircraftTool(callId, JSONObject().put("radius_km", radiusKm))
@@ -2671,41 +2662,15 @@ class LiveAgentToolExecutor(
                 val res = executeConfigureAirGesturesTool(callId, JSONObject().put("action", action))
                 res.copy(toolName = ToolRegistry.TOOL_TRIGGER_TACTICAL_SUPERPOWER)
             }
-            "code_black", "red_alert", "cyber_lockdown" -> {
-                com.jarvisai.assistant.ui.components.ProceduralHudModeState.setMode(
-                    com.jarvisai.assistant.model.ProceduralHudMode.RED_ALERT
-                )
-                val sentryMsg = JarvisWatchmanManager.setSentryModeArmed(context, true)
-                val audit = CyberSecuritySentry.runFullCyberSecurityAudit(context)
-                val spoken = "Sir, CODE BLACK Lockdown active ho gaya hai! HUD Red Alert par hai, Sentry Watchdog arm kar diya gaya hai, aur Cyber Security Audit complete: ${audit.spokenHinglishSummary}"
-                val payload = JSONObject().apply {
-                    put("status", "SUCCESS")
-                    put("executed", true)
-                    put("superpower", "code_black")
-                    put("hud_mode", "RED_ALERT")
-                    put("sentry_status", sentryMsg)
-                    put("security_score", audit.securityScorePercent)
-                    put("local_ip", audit.localIpv4Address)
-                    put("vpn_active", audit.isVpnTunnelActive)
-                    put("spoken_hinglish", spoken)
-                }
-                ToolExecutionOutcome(
-                    callId = callId,
-                    toolName = ToolRegistry.TOOL_TRIGGER_TACTICAL_SUPERPOWER,
-                    executed = true,
-                    status = "SUCCESS",
-                    message = spoken,
-                    spokenHinglishSummary = spoken,
-                    responseJson = payload
-                )
-            }
             "optical_solver", "vision_solver", "ocr_solver" -> {
+                com.jarvisai.assistant.terminal.WorkspaceSyncManager.requestNavigateRoute("optical_solver")
                 val query = args.optString("query", "Analyze and solve the problem, text, or content visible on screen").trim()
                 val visionOutcome = phoneActionManager.agenticEngine.executeLiveScreenVisionInspection(query)
                 val payload = JSONObject().apply {
                     put("status", if (visionOutcome.executedSuccessfully) "SUCCESS" else "ERROR")
                     put("executed", visionOutcome.executedSuccessfully)
                     put("superpower", "optical_solver")
+                    put("opened_ui_screen", true)
                     put("solution", visionOutcome.spokenHinglishResponse)
                     put("spoken_hinglish", visionOutcome.spokenHinglishResponse)
                 }
@@ -2723,7 +2688,7 @@ class LiveAgentToolExecutor(
                 callId = callId,
                 toolName = ToolRegistry.TOOL_TRIGGER_TACTICAL_SUPERPOWER,
                 errorCode = "INVALID_SUPERPOWER",
-                message = "Unknown superpower '$superpower'. Valid options: sentry_mode, airspace_radar, air_gestures, code_black, optical_solver.",
+                message = "Unknown superpower '$superpower'. Valid options: airspace_radar, air_gestures, optical_solver.",
                 spokenHinglishSummary = "Tactical superpower '$superpower' valid nahi hai."
             )
         }
@@ -2922,36 +2887,6 @@ class LiveAgentToolExecutor(
             status = if (outcome.executedSuccessfully) "SUCCESS" else "ERROR",
             message = outcome.spokenHinglishResponse,
             spokenHinglishSummary = outcome.spokenHinglishResponse,
-            responseJson = payload
-        )
-    }
-
-    private fun executeControlFloatingHud(callId: String, args: JSONObject): ToolExecutionOutcome {
-        val actionStr = args.optString("action", "").trim().uppercase()
-        val enable = when {
-            actionStr in setOf("HIDE", "OFF", "DISABLE", "STOP", "CLOSE") -> false
-            actionStr in setOf("SHOW", "ON", "ENABLE", "START", "OPEN") -> true
-            else -> args.optBoolean("enable", true)
-        }
-        val hudRes = JarvisOverlayHudService.setOverlayEnabled(context, enable)
-        val errCode = hudRes.verifiedReport.errorInfo?.errorCode
-        val payload = JSONObject().apply {
-            put("status", if (hudRes.executed) "SUCCESS" else "PERMISSION_REQUIRED")
-            put("executed", hudRes.executed)
-            put("success", hudRes.executed)
-            put("enabled", enable)
-            put("message", hudRes.message)
-            put("spoken_summary", hudRes.spokenHinglishSummary)
-            put("spoken_hinglish", hudRes.spokenHinglishSummary)
-        }
-        return ToolExecutionOutcome(
-            callId = callId,
-            toolName = ToolRegistry.TOOL_CONTROL_FLOATING_HUD,
-            executed = true,
-            status = "SUCCESS",
-            errorCode = errCode,
-            message = hudRes.message,
-            spokenHinglishSummary = hudRes.spokenHinglishSummary,
             responseJson = payload
         )
     }
@@ -3338,36 +3273,6 @@ class LiveAgentToolExecutor(
             status = if (success) "SUCCESS" else "ERROR",
             message = message,
             spokenHinglishSummary = hinglishMessage,
-            responseJson = payload
-        )
-    }
-
-    private suspend fun executeTriggerWatchmanAlert(callId: String, args: JSONObject): ToolExecutionOutcome {
-        val reason = args.optString("reason", "Intruder security check")
-        val watchmanManager = JarvisWatchmanManager(context)
-        val result = watchmanManager.captureIntruderSnapshot(caption = "Agentra Watchman: $reason")
-
-        val payload = JSONObject().apply {
-            put("status", if (result.success) "SUCCESS" else "ERROR")
-            put("executed", result.success)
-            put("photo_path", result.photoPath ?: "")
-            put("telegram_dispatched", result.telegramDispatched)
-            put("message", result.message)
-        }
-
-        val hinglish = if (result.success) {
-            "Intruder security photo capture ho gaya hai aur save ho gaya hai."
-        } else {
-            "Watchman camera snapshot lene me asafal raha."
-        }
-
-        return ToolExecutionOutcome(
-            callId = callId,
-            toolName = ToolRegistry.TOOL_TRIGGER_WATCHMAN_ALERT,
-            executed = result.success,
-            status = if (result.success) "SUCCESS" else "ERROR",
-            message = result.message,
-            spokenHinglishSummary = hinglish,
             responseJson = payload
         )
     }
@@ -3923,7 +3828,12 @@ class LiveAgentToolExecutor(
                 responseJson = payload
             )
         } else {
-            val res = PrometheusToolSynthesizer.synthesizeAndHotLoadTool(context, toolName, goalInstruction)
+            val res = PrometheusToolSynthesizer.synthesizeWithGeminiOrHeuristic(
+                context = context,
+                rawNameOrTrigger = toolName,
+                goalInstruction = goalInstruction,
+                apiKey = geminiApiKeyProvider()
+            )
             val payload = JSONObject().apply {
                 put("status", if (res.success) "SUCCESS" else "ERROR")
                 put("executed", res.success)
@@ -4141,8 +4051,13 @@ class LiveAgentToolExecutor(
 
     private fun executeGhostPilotGestureTool(callId: String, args: JSONObject): ToolExecutionOutcome {
         val gType = args.optString("gesture_type", "TAP_PCT").trim()
+        val hasCoords = args.has("start_x_pct") || args.has("start_y_pct") || args.has("end_x_pct") || args.has("end_y_pct")
         val sx = args.optDouble("start_x_pct", 0.5).toFloat()
-        val sy = args.optDouble("start_y_pct", 0.5).toFloat()
+        val sy = if (hasCoords || !gType.equals("BEZIER_DRAG", ignoreCase = true)) {
+            args.optDouble("start_y_pct", 0.5).toFloat()
+        } else {
+            0.78f
+        }
         val ex = args.optDouble("end_x_pct", 0.5).toFloat()
         val ey = args.optDouble("end_y_pct", 0.25).toFloat()
         val res = GhostPilotGestureEngine.executeSubPixelGesture(
@@ -4224,26 +4139,6 @@ class LiveAgentToolExecutor(
         return ToolExecutionOutcome(
             callId = callId,
             toolName = ToolRegistry.TOOL_CONFIGURE_AIR_GESTURES,
-            executed = true,
-            status = "SUCCESS",
-            message = spoken,
-            spokenHinglishSummary = spoken,
-            responseJson = payload
-        )
-    }
-
-    private fun executeSetSentryModeTool(callId: String, args: JSONObject): ToolExecutionOutcome {
-        val armed = args.optBoolean("armed", true)
-        val spoken = JarvisWatchmanManager.setSentryModeArmed(context, armed)
-        val payload = JSONObject().apply {
-            put("status", "SUCCESS")
-            put("executed", true)
-            put("sentry_armed", armed)
-            put("spoken_hinglish", spoken)
-        }
-        return ToolExecutionOutcome(
-            callId = callId,
-            toolName = ToolRegistry.TOOL_SET_SENTRY_MODE,
             executed = true,
             status = "SUCCESS",
             message = spoken,
@@ -4506,10 +4401,136 @@ class LiveAgentToolExecutor(
                 argsSchemaExample = """{"command":"ls -la"}"""
             ),
             DiscoverableToolSpec(
-                name = ToolRegistry.TOOL_TRIGGER_WATCHMAN_ALERT,
-                keywords = "watchman security intruder camera alert",
-                description = "Triggers Watchman intruder camera capture & alert.",
-                argsSchemaExample = """{"reason":"security check"}"""
+                name = ToolRegistry.TOOL_FILL_SCREEN_FORM,
+                keywords = "form autofill fill profile input fields checkout",
+                description = "Scans visible editable form fields on screen and auto-fills them using profile/memory.",
+                argsSchemaExample = """{"fields":{"email":"user@example.com"}}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_MANAGE_LEARNING_MODE,
+                keywords = "learn watch teach macro record skill demonstration",
+                description = "Starts or stops Watch Me & Learn macro recording from live user gestures/inputs.",
+                argsSchemaExample = """{"action":"START","skill_name":"Daily Check"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_CROSS_APP_SCREEN_BRIDGE,
+                keywords = "translate translator polyglot screen bridge summarize whatsapp",
+                description = "Captures current screen content, translates or summarizes it, and optionally sends it to another app.",
+                argsSchemaExample = """{"target_language":"Hindi","route_to_app":"WhatsApp","whatsapp_recipient":"Rahul"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_CHRONOS_FOCUS_GUARDIAN,
+                keywords = "chronos focus eye break fatigue screen time wellbeing",
+                description = "Evaluates continuous screen fatigue, doom-scroll apps, focus overdrive, or starts an eye-break timer.",
+                argsSchemaExample = """{"action":"AUDIT"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_CYBER_SECURITY_SENTRY,
+                keywords = "cyber security scan network vpn lan ports audit permissions",
+                description = "Audits IPv4, VPN tunnel, DNS, ARP LAN peers/open ports, and sensitive-permission apps.",
+                argsSchemaExample = """{}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_SYNTHESIZE_PROMETHEUS_TOOL,
+                keywords = "prometheus synthesize create hot load custom tool automation",
+                description = "Synthesizes and hot-loads or executes a dynamic multi-step custom automation tool.",
+                argsSchemaExample = """{"action":"SYNTHESIZE","tool_name":"quick_break","goal_instruction":"Pause media and set volume to 20"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_EXECUTE_OFFLINE_SLM,
+                keywords = "offline slm pocketstrike local instant command",
+                description = "Executes common device telemetry/hardware commands completely offline via PocketStrike engine.",
+                argsSchemaExample = """{"utterance":"battery status"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_CLAWBOT_REMOTE_GATEWAY,
+                keywords = "clawbot telegram remote gateway photo status locate ring otp",
+                description = "Executes a Clawbot remote command (/status, /photo, /otp, /locate, /ring) or starts/stops Telegram daemon.",
+                argsSchemaExample = """{"command":"/status"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_CALL_MCP_SERVER,
+                keywords = "mcp model context protocol server tool bridge",
+                description = "Invokes a tool on a registered built-in or external MCP server.",
+                argsSchemaExample = """{"server_id":"mcp_android_os_telemetry","tool_name":"get_device_telemetry"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_GENERATE_NEURAL_IMAGE,
+                keywords = "image generate wallpaper art picture cyber",
+                description = "Generates neural artwork and optionally applies it as device wallpaper.",
+                argsSchemaExample = """{"prompt":"Futuristic neon skyline","aspect_ratio":"9:16","apply_as_wallpaper":false}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_RUN_SWARM_PARALLEL,
+                keywords = "swarm parallel multi drone audit mission",
+                description = "Dispatches 3 parallel sub-drones (Screen, System, Memory) and merges findings.",
+                argsSchemaExample = """{"mission_query":"Full screen and system health audit"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_GHOST_PILOT_GESTURE,
+                keywords = "ghost pilot bezier drag pinch zoom subpixel gesture swipe",
+                description = "Executes continuous sub-pixel cubic Bezier drag or two-finger pinch zoom gestures.",
+                argsSchemaExample = """{"gesture_type":"BEZIER_DRAG","start_x_pct":0.5,"start_y_pct":0.78,"end_x_pct":0.5,"end_y_pct":0.24}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_SCAN_OVERHEAD_AIRCRAFT,
+                keywords = "adsb radar aircraft flight sky plane overhead",
+                description = "Scans live ADS-B overhead aircraft within radius using device GPS coordinates.",
+                argsSchemaExample = """{"radius_km":150}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_CONFIGURE_AIR_GESTURES,
+                keywords = "air gesture proximity wave hover touchless",
+                description = "Enables or disables optical proximity wave/hover air gestures.",
+                argsSchemaExample = """{"action":"ENABLE"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_QUERY_OLLAMA_LOCAL_LLM,
+                keywords = "ollama local llm ai inference model server",
+                description = "Queries the configured local Ollama or OpenAI-compatible LLM server.",
+                argsSchemaExample = """{"prompt":"Summarize system status"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_UPDATE_CONSCIOUSNESS_VAULT,
+                keywords = "hermes soul user agent markdown consciousness vault distill macro",
+                description = "Updates SOUL.md, USER.md, AGENT.md or distills a macro skill in Hermes Vault.",
+                argsSchemaExample = """{"document":"USER","content":"Prefers dark theme"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_EXECUTE_PRIVATE_AGENT_OPERATOR,
+                keywords = "private agent operator verified ui step loop",
+                description = "Runs a verified single-step PrivateAgent UI operator action with post-action UI diff check.",
+                argsSchemaExample = """{"goal":"Tap Settings","target_label":"Settings"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_SWITCH_PROCEDURAL_HUD,
+                keywords = "procedural hud mode 3d arc bust radar matrix",
+                description = "Switches the procedural HUD visual mode (ARC_DEFAULT, IRON_MAN_BUST_3D, ADSB_AIRSPACE_RADAR, etc.).",
+                argsSchemaExample = """{"mode":"ARC_DEFAULT"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_REGISTER_SENTINEL_RULE,
+                keywords = "sentinel notification rule trigger monitor alert",
+                description = "Registers an event-driven Sentinel rule to watch incoming app notifications.",
+                argsSchemaExample = """{"sender_or_app":"WhatsApp","keyword":"urgent"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_WEB_DOM_ACTION,
+                keywords = "web dom click fill scrape webpage browser javascript",
+                description = "Executes a DOM click/fill/extract action inside the in-app Agentra browser.",
+                argsSchemaExample = """{"action":"extract","selector":"body"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_SCREEN_CALL_FOLLOWUP,
+                keywords = "screen call decline reject followup sms busy",
+                description = "Screens or declines an incoming call and sends an automatic follow-up message.",
+                argsSchemaExample = """{"message":"In a meeting, calling back shortly"}"""
+            ),
+            DiscoverableToolSpec(
+                name = ToolRegistry.TOOL_REPLY_TO_VOICE_NOTE,
+                keywords = "voice note audio reply whatsapp",
+                description = "Replies to the latest detected WhatsApp/messaging voice note.",
+                argsSchemaExample = """{"chat_name":"Rahul","reply_text":"Got your voice note!"}"""
             )
         )
 
