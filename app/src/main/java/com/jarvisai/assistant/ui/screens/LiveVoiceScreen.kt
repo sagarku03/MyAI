@@ -1030,9 +1030,13 @@ fun LiveVoiceScreen(
             }
         }
         val transcriptListState = rememberLazyListState()
-        LaunchedEffect(visibleTranscripts.size, visibleTranscripts.lastOrNull()?.text?.length) {
+        LaunchedEffect(
+            visibleTranscripts.size,
+            visibleTranscripts.lastOrNull()?.lastUpdatedTimestamp,
+            visibleTranscripts.lastOrNull()?.text
+        ) {
             if (visibleTranscripts.isNotEmpty()) {
-                runCatching { transcriptListState.animateScrollToItem(visibleTranscripts.size - 1) }
+                runCatching { transcriptListState.scrollToItem(visibleTranscripts.size - 1) }
             }
         }
 

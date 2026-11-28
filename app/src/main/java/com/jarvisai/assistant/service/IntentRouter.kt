@@ -257,10 +257,8 @@ object IntentRouter {
             }
         }
 
-        // 1B. Volume Set / Up / Down / Mute / Full
-        if (lower.contains("volume") || lower.contains("आवाज") || lower.contains("sound") ||
-            lower == "mute" || lower == "unmute" || lower == "mute karo"
-        ) {
+        // 1B. Volume Set / Up / Down / Mute / Full (NEVER trigger on conversational "aawaz aa rahi hai?"!)
+        if (isExplicitVolumeCommand(lower)) {
             val pctMatch = Regex("(\\d{1,3})\\s*(?:%|percent|प्रतिशत)").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 ?: Regex("(?:to|par|pe)\\s+(\\d{1,3})\\b").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 ?: Regex("\\b(\\d{1,3})\\b").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -818,5 +816,31 @@ object IntentRouter {
             }
         }
         return null
+    }
+
+    fun isExplicitVolumeCommand(lower: String): Boolean {
+        val clean = lower.trim()
+        if (clean in setOf("mute", "unmute", "mute karo", "unmute karo", "volume up", "volume down", "volume full")) {
+            return true
+        }
+        val mentionsAudio = clean.contains("volume") || clean.contains("वॉल्यूम") ||
+            clean.contains("आवाज") || clean.contains("awaz") || clean.contains("aawaz") ||
+            clean.contains("sound")
+        if (!mentionsAudio) return false
+
+        // Reject conversational audibility questions like "मेरा आवाज आपको सही से आ रहा है क्या"
+        val isConversationalCheck = listOf(
+            "aa rahi", "aa raha", "aa rha", "aa rhe", "a rahi", "a raha",
+            "sahi se", "sunai", "clear", "आ रही", "आ रहा", "सुनाई", "सही से"
+        ).any { clean.contains(it) }
+        if (isConversationalCheck) return false
+
+        val hasActionCue = listOf(
+            "%", "percent", "प्रतिशत", "full", "max", "poora", "pura", "high", "low",
+            "up", "down", "increase", "decrease", "badha", "badhao", "kam", "ghata",
+            "dheeme", "tez", "mute", "unmute", "silent", "chup", "set", "karo", "kar do",
+            "kardo", "bada", "बढ़ा", "कम", "म्यूट", "फुल", "सेट"
+        ).any { clean.contains(it) } || Regex("\\bvolume\\s+\\d{1,3}\\b").containsMatchIn(clean)
+        return hasActionCue
     }
 }

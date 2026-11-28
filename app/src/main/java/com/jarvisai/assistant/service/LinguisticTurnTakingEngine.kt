@@ -18,8 +18,10 @@ object LinguisticTurnTakingEngine {
 
     private val SENTENCE_TERMINATORS = setOf(
         "karo", "kardo", "kijiye", "karna", "batao", "bataiye", "dikhana", "dikhaye",
-        "hai", "hain", "tha", "the", "thi", "please", "now", "today", "tomorrow",
+        "hai", "hain", "tha", "the", "thi", "ho", "hoon", "hu", "kya", "sakte", "sakta", "sakti",
+        "please", "now", "today", "tomorrow",
         "kholo", "bhejo", "chalu", "band", "sunao", "lagao",
+        "बताओ", "बताइए", "करो", "हो", "हैं", "है", "क्या", "सकते", "दो", "लीजिए",
         "hello", "hi", "hey", "jarvis", "namaste", "sun", "sunna", "haan", "ha", "theek", "ok", "okay"
     )
 
@@ -81,12 +83,12 @@ object LinguisticTurnTakingEngine {
             )
         }
 
-        // 4. Default balanced silence window
-        val standardWait = 450L
+        // 4. Default crisp conversational silence window (260ms)
+        val standardWait = 260L
         return TurnDecision(
             isThoughtComplete = silenceDurationMs >= standardWait,
             recommendedSilenceWaitMs = standardWait,
-            reason = "Standard linguistic turn boundary (450ms)"
+            reason = "Standard linguistic turn boundary (260ms)"
         )
     }
 }

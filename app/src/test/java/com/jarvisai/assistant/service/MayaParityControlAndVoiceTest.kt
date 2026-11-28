@@ -554,4 +554,35 @@ class MayaParityControlAndVoiceTest {
         )
         assertTrue("7-item screen-recorder pill must be treated as transient overlay", manager.isTransientSystemOverlaySnapshot(recorder7Items))
     }
+
+    @Test
+    fun intentRouter_ignoresConversationalAawazQuestion_andSetupDisablesThinkingDelayOn25() {
+        // Must NEVER adjust media volume when user asks if their voice is audible
+        val conversational = IntentRouter.classifyCommand("मेरा आवाज आपको सही से आ रहा है क्या")
+        assertFalse(
+            "Conversational audio-check must never route to VOLUME_CONTROL",
+            conversational.actionName == "VOLUME_CONTROL"
+        )
+        assertFalse(IntentRouter.isExplicitVolumeCommand("mera aawaz aapko sahi se aa raha hai kya"))
+
+        // Real volume adjustments MUST still match cleanly
+        val explicitVol = IntentRouter.classifyCommand("media volume 70% karo")
+        assertEquals("VOLUME_CONTROL", explicitVol.actionName)
+        assertTrue(IntentRouter.isExplicitVolumeCommand("आवाज कम करो"))
+
+        // Gemini 2.5 Native Audio setup must set thinkingBudget=0 to cut response latency
+        val manager = GeminiLiveVoiceManager(context, GeminiApiService())
+        val setup = manager.buildSetupMessage(
+            modelPath = "models/gemini-2.5-flash-native-audio-latest",
+            voicePersona = "Aoede",
+            voiceGender = VoiceGender.FEMALE,
+            assistantName = "Agentra",
+            language = SupportedLanguage.HINGLISH,
+            memories = emptyList()
+        )
+        val thinkingCfg = setup.getJSONObject("setup")
+            .getJSONObject("generationConfig")
+            .getJSONObject("thinkingConfig")
+        assertEquals(0, thinkingCfg.getInt("thinkingBudget"))
+    }
 }

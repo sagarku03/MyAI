@@ -787,7 +787,8 @@ class GeminiLiveVoiceManager(
         includeNonBlockingBehavior: Boolean? = null,
         includeSessionResilience: Boolean = true,
         includeRealtimeInputConfig: Boolean = true,
-        includeAffectiveDialog: Boolean? = null
+        includeAffectiveDialog: Boolean? = null,
+        includeZeroThinkingBudget: Boolean? = null
     ) {
         if (sessionGeneration.get() != generation || !_isSessionActive.value || userInitiatedStop.get()) {
             return
@@ -823,6 +824,10 @@ class GeminiLiveVoiceManager(
         // `enableAffectiveDialog` is a v1alpha-only field; never send it on v1beta to avoid 1007 rejections
         val useAffectiveDialog = includeAffectiveDialog ?: (
             lastFullDuplexEnabled && currentCandidate.apiVersion.equals("v1alpha", ignoreCase = true)
+            )
+        val useZeroThinkingBudget = includeZeroThinkingBudget ?: (
+            currentCandidate.modelId.contains("2.5", ignoreCase = true) &&
+                !currentCandidate.modelId.contains("thinking", ignoreCase = true)
             )
         activeCandidates = candidates
         activeCandidateIndex = candidateIndex
@@ -874,7 +879,8 @@ class GeminiLiveVoiceManager(
                         includeSessionResilience = includeSessionResilience,
                         includeNonBlockingBehavior = useNonBlocking,
                         includeRealtimeInputConfig = includeRealtimeInputConfig,
-                        includeAffectiveDialog = useAffectiveDialog
+                        includeAffectiveDialog = useAffectiveDialog,
+                        includeZeroThinkingBudget = useZeroThinkingBudget
                     )
                     val sent = webSocket.send(setupJson.toString())
                     logEvent(
@@ -902,6 +908,26 @@ class GeminiLiveVoiceManager(
 
                     if (!wsSetupCompleted.get() && (code == 1007 || code == 1008)) {
                         when {
+                            useZeroThinkingBudget -> {
+                                logEvent(
+                                    "LIVE_SETUP_RETRY",
+                                    "Model ${currentCandidate.modelId} rejected zero thinkingBudget ($code: $reason). Retrying with default thinking config...",
+                                    showInHud = false
+                                )
+                                connectWebSocketWithCandidates(
+                                    generation = generation,
+                                    apiKey = apiKey,
+                                    candidates = candidates,
+                                    candidateIndex = candidateIndex,
+                                    includeAudioTranscription = includeAudioTranscription,
+                                    includeNonBlockingBehavior = useNonBlocking,
+                                    includeSessionResilience = includeSessionResilience,
+                                    includeRealtimeInputConfig = includeRealtimeInputConfig,
+                                    includeAffectiveDialog = useAffectiveDialog,
+                                    includeZeroThinkingBudget = false
+                                )
+                                return
+                            }
                             useAffectiveDialog -> {
                                 logEvent(
                                     "LIVE_SETUP_RETRY",
@@ -917,7 +943,8 @@ class GeminiLiveVoiceManager(
                                     includeNonBlockingBehavior = useNonBlocking,
                                     includeSessionResilience = includeSessionResilience,
                                     includeRealtimeInputConfig = includeRealtimeInputConfig,
-                                    includeAffectiveDialog = false
+                                    includeAffectiveDialog = false,
+                                    includeZeroThinkingBudget = useZeroThinkingBudget
                                 )
                                 return
                             }
@@ -1121,7 +1148,8 @@ class GeminiLiveVoiceManager(
         includeSessionResilience: Boolean = true,
         includeNonBlockingBehavior: Boolean = modelPath.contains("3.8", ignoreCase = true) || modelPath.contains("gemini-3", ignoreCase = true),
         includeRealtimeInputConfig: Boolean = true,
-        includeAffectiveDialog: Boolean = lastFullDuplexEnabled
+        includeAffectiveDialog: Boolean = lastFullDuplexEnabled,
+        includeZeroThinkingBudget: Boolean = modelPath.contains("2.5", ignoreCase = true) && !modelPath.contains("thinking", ignoreCase = true)
     ): JSONObject {
         val genderDirective = if (voiceGender == VoiceGender.FEMALE) {
             "CRITICAL VOICE & GENDER LOCK: You are speaking with a FEMALE voice ($voicePersona). Always maintain a consistent warm female vocal tone and ALWAYS use feminine Hindi/Hinglish grammar for yourself (e.g., 'main sun rahi hoon', 'main aapki madad kar sakti hoon', 'main bata rahi hoon', 'main bore ho rahi hoon'). NEVER switch to a male voice or masculine self-reference."
@@ -1312,6 +1340,9 @@ class GeminiLiveVoiceManager(
                                     )
                                 }
                             )
+                            if (includeZeroThinkingBudget) {
+                                put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                            }
                         }
                     )
                     put(
@@ -1338,8 +1369,8 @@ class GeminiLiveVoiceManager(
                                         put("disabled", false)
                                         put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                                         put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                                        put("prefixPaddingMs", 140)
-                                        put("silenceDurationMs", 380)
+                                        put("prefixPaddingMs", 100)
+                                        put("silenceDurationMs", 240)
                                     }
                                 )
                                 put("activityHandling", "START_OF_ACTIVITY_INTERRUPTS")
@@ -2449,7 +2480,9 @@ class GeminiLiveVoiceManager(
                     }
                 } else if (turnDecision.shouldTransitionToProcessing) {
                     clearBargeInSuppressionLatch()
-                    lastHumanOrAiActivityTimestampMs.set(System.currentTimeMillis())
+                    val nowTurnEnd = System.currentTimeMillis()
+                    lastHumanOrAiActivityTimestampMs.set(nowTurnEnd)
+                    lastModelTurnChunkTimestampMs.set(nowTurnEnd)
                     _status.value = AssistantStatus.THINKING
                     updateLiveUiStatus(LiveVoiceUiStateStatus.PROCESSING)
                     _connectionStateLabel.value = "Processing..."
@@ -2530,7 +2563,7 @@ class GeminiLiveVoiceManager(
     private fun startResponseWatchdog(generation: Int) {
         turnWatchdogJob?.cancel()
         turnWatchdogJob = scope.launch {
-            delay(5200L)
+            delay(6500L)
             if (isActive &&
                 _isSessionActive.value &&
                 sessionGeneration.get() == generation &&
@@ -4010,15 +4043,25 @@ class GeminiLiveVoiceManager(
     private fun appendOrMergeSpeakerTranscript(speaker: String, rawChunk: String) {
         if (rawChunk.isBlank()) return
         val current = _transcripts.value.toMutableList()
-        val last = current.lastOrNull()
         val now = System.currentTimeMillis()
-        if (last != null && last.speaker == speaker && (now - last.lastUpdatedTimestamp) < 5000L) {
-            var merged = mergeBpeTranscriptChunk(last.text, rawChunk)
+        // For JARVIS turns, skip over intervening SYSTEM notices unless a USER turn occurred in between
+        val mergeTargetIdx = if (speaker == "JARVIS") {
+            var idx = current.lastIndex
+            while (idx >= 0 && current[idx].speaker.equals("SYSTEM", ignoreCase = true)) {
+                idx--
+            }
+            idx
+        } else {
+            current.lastIndex
+        }
+        val mergeTarget = current.getOrNull(mergeTargetIdx)
+        if (mergeTarget != null && mergeTarget.speaker == speaker && (now - mergeTarget.lastUpdatedTimestamp) < 7000L) {
+            var merged = mergeBpeTranscriptChunk(mergeTarget.text, rawChunk)
             if (speaker == "JARVIS") {
                 merged = stripSpokenToolCallSyntax(merged)
             }
             if (merged.isNotBlank()) {
-                current[current.lastIndex] = last.copy(
+                current[mergeTargetIdx] = mergeTarget.copy(
                     text = merged,
                     lastUpdatedTimestamp = now
                 )
@@ -4090,7 +4133,7 @@ class GeminiLiveVoiceManager(
         // ~60ms initial pre-buffer at 24kHz 16-bit mono = 2880 bytes for stutter-free audio playback
         private const val INITIAL_JITTER_PREBUFFER_BYTES = 2880
         private const val MAX_AUTO_RECONNECTS = 6
-        internal const val STUCK_RESPONSE_TIMEOUT_MS = 4000L
+        internal const val STUCK_RESPONSE_TIMEOUT_MS = 9000L
         internal const val LIVE_SCREEN_VISION_INTERVAL_MS = 1000L
 
         @Volatile

@@ -596,7 +596,7 @@ class PhoneActionManager(
         }
 
         // 11. System Volume Control ("volume full karo", "volume 70% karo", "volume badhao", "volume kam karo", "mute karo")
-        if (routedIntent.actionName == "VOLUME_CONTROL" || lower.contains("volume") || lower.contains("आवाज") || lower.contains("sound")) {
+        if (routedIntent.actionName == "VOLUME_CONTROL" || IntentRouter.isExplicitVolumeCommand(lower)) {
             val volRes = phoneControlsManager.controlVolume(
                 direction = routedIntent.direction.ifBlank { "up" },
                 targetPercent = routedIntent.numericValue
