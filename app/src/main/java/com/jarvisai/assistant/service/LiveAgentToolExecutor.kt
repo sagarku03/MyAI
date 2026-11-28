@@ -1750,12 +1750,13 @@ class LiveAgentToolExecutor(
             put("matches", matchesArr)
             put("instruction", "Call `run_tool(name='<tool_name>', args={...})` to execute any discovered tool.")
         }
+        val discoveredNames = if (scored.isEmpty()) "none" else scored.joinToString(", ") { it.name }
         return ToolExecutionOutcome(
             callId = callId,
             toolName = ToolRegistry.TOOL_FIND_TOOL,
             executed = true,
             status = "SUCCESS",
-            message = "Found ${scored.size} matching tool(s) for '$query'.",
+            message = "Found ${scored.size} matching tool(s) for '$query': $discoveredNames.",
             spokenHinglishSummary = "${scored.size} relevant tools mil gaye hain.",
             responseJson = payload
         )
