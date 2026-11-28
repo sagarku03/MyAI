@@ -1,11 +1,12 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.204",
-  "version_code": 40204,
-  "tag_name": "v4.0.204",
+  "version_name": "4.0.205",
+  "version_code": 40205,
+  "tag_name": "v4.0.205",
   "channel": "stable",
   "changelog": [
+    "Fix macro recorder to use WorkflowActionType.INPUT_TEXT with API 26 hintText guard",
     "Remove items 1,2,4,5 and complete E2E wiring for items 3,6-13"
   ]
 }
