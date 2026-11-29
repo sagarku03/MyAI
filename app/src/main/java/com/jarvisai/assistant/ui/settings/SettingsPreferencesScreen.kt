@@ -759,7 +759,9 @@ private fun MainSettingsMenu(
                     Icons.Outlined.Translate,
                     AgySettingsColors.AccentTeal,
                     com.jarvisai.assistant.i18n.LanguageManager.let { mgr ->
-                        mgr.languages.firstOrNull { it.id == mgr.currentId }?.nativeName?.ifBlank { it.name } ?: "English"
+                        mgr.languages.firstOrNull { info -> info.id == mgr.currentId }
+                            ?.let { info -> info.nativeName.ifBlank { info.name } }
+                            ?: "English"
                     }
                 ),
                 row(SettingsSection.PETS, Icons.Outlined.Pets, AgySettingsColors.Terracotta),
