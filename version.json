@@ -1,13 +1,11 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.210",
-  "version_code": 40210,
-  "tag_name": "v4.0.210",
+  "version_name": "4.0.211",
+  "version_code": 40211,
+  "tag_name": "v4.0.211",
   "channel": "stable",
   "changelog": [
-    "fix(task-executor): strip Hinglish filler tokens like 'liye' from YouTube search query",
-    "test(live-agent): use public appendSystemNotice helper in test 18",
-    "fix(live-agent): repair YouTube search extraction, browser fallback, playback verification & honest STARTED status"
+    "feat(phase1): sync Antigem v2.0.6-beta.1 parity across Go bridge, STEM, extensions, memory, cloud, and multi-agent UI"
   ]
 }
