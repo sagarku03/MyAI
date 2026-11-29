@@ -1,13 +1,11 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.216",
-  "version_code": 40216,
-  "tag_name": "v4.0.216",
+  "version_name": "4.0.217",
+  "version_code": 40217,
+  "tag_name": "v4.0.217",
   "channel": "stable",
   "changelog": [
-    "fix(terminal): map KeyEvent keycodes deterministically in matchShortcut",
-    "fix(ci): resolve Phase 2 Kotlin compile errors",
-    "feat(phase2): port Troubleshoot, CrashBuddy, Checkpoints, ExtraKeys, DocsProvider, FloatingChat & Glance Widgets"
+    "feat(phase3): add Netcap, PrivateSpace, EGM, i18n, AppFontScale, Desk Pets & Update preferences"
   ]
 }
