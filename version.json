@@ -1,11 +1,12 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.214",
-  "version_code": 40214,
-  "tag_name": "v4.0.214",
+  "version_name": "4.0.215",
+  "version_code": 40215,
+  "tag_name": "v4.0.215",
   "channel": "stable",
   "changelog": [
+    "fix(ci): resolve Phase 2 Kotlin compile errors",
     "feat(phase2): port Troubleshoot, CrashBuddy, Checkpoints, ExtraKeys, DocsProvider, FloatingChat & Glance Widgets"
   ]
 }
