@@ -24,7 +24,7 @@ object PromptExpansion {
         appContext = context.applicationContext
     }
 
-    fun expand(text: String, context: Context? = appContext): String {
+    fun expand(text: String, context: Context? = appContext, jarvis: Boolean = false): String {
         if (!text.contains('/')) return text
         val ctx = context?.applicationContext ?: appContext
         val macros: List<SlashCommandMacro> = if (ctx != null) SlashCommandStore.loadMacros(ctx) else SlashCommandStore.DEFAULT_MACROS
@@ -41,6 +41,13 @@ object PromptExpansion {
                     .append(block(if (skill == null) "/plu:${parts[0]}" else match.value, guide))
                 last = match.range.last + 1
                 continue
+            }
+            val egm = com.jarvisai.assistant.data.egm.EgmManager.command(token)
+            if (egm != null) {
+                val args = text.substring(match.range.last + 1).trim()
+                out.append(text, last, match.range.first)
+                    .append(block(if (args.isEmpty()) match.value else "${match.value} $args", com.jarvisai.assistant.data.egm.EgmManager.expansion(egm, args, jarvis)))
+                return out.toString()
             }
             val macro = macros.firstOrNull { it.command.removePrefix("/").equals(token, ignoreCase = true) } ?: continue
             out.append(text, last, match.range.first)
@@ -64,7 +71,7 @@ object PromptExpansion {
         return TOKEN.findAll(text).filter { match ->
             val token = match.groupValues[1]
             if (token.startsWith("plu:")) enabledPlugin(token.removePrefix("plu:").substringBefore(':')) != null
-            else macros.any { it.command.removePrefix("/").equals(token, ignoreCase = true) }
+            else com.jarvisai.assistant.data.egm.EgmManager.command(token) != null || macros.any { it.command.removePrefix("/").equals(token, ignoreCase = true) }
         }.map { it.range }.toList()
     }
 

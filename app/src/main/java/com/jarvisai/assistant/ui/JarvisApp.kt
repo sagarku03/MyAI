@@ -681,6 +681,33 @@ fun JarvisApp(viewModel: JarvisViewModel) {
     var hasEverOpenedTerminal by rememberSaveable { mutableStateOf(false) }
     var hasEverOpenedFiles by rememberSaveable { mutableStateOf(false) }
     var hasEverOpenedBrowser by rememberSaveable { mutableStateOf(false) }
+    var hasEverOpenedNetwork by rememberSaveable { mutableStateOf(false) }
+    var showPageOverview by remember { mutableStateOf(false) }
+    var showBetaOffNotice by remember {
+        mutableStateOf(com.jarvisai.assistant.data.updater.BetaUpdates.offNoticeDue(context))
+    }
+    val agentWorkingFlow = remember { kotlinx.coroutines.flow.MutableStateFlow(false) }
+    LaunchedEffect(isChatLoading, isAgenticLoopRunning) {
+        agentWorkingFlow.value = isChatLoading || isAgenticLoopRunning
+    }
+    LaunchedEffect(Unit) {
+        if (com.jarvisai.assistant.theme.AppFontScale.consumeReopenSettings(context)) {
+            settingsInitialSection = com.jarvisai.assistant.ui.settings.SettingsSection.APPEARANCE
+            activeScreen = "settings"
+        }
+    }
+    LaunchedEffect(Unit) {
+        com.jarvisai.assistant.ui.netcap.NetFloating.pageWanted.collect { wanted ->
+            if (wanted) {
+                hasEverOpenedNetwork = true
+                if (activeScreen != "network") {
+                    previousActiveScreen = activeScreen
+                    activeScreen = "network"
+                }
+                com.jarvisai.assistant.ui.netcap.NetFloating.pageShown()
+            }
+        }
+    }
 
     val agentBrowserBanner by com.jarvisai.assistant.browser.BrowserSessionManager.instance.agentBrowserBanner.collectAsStateWithLifecycle()
 
@@ -762,6 +789,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
             "terminal" -> hasEverOpenedTerminal = true
             "files" -> hasEverOpenedFiles = true
             "browser" -> hasEverOpenedBrowser = true
+            "network" -> hasEverOpenedNetwork = true
         }
     }
 
@@ -1043,7 +1071,15 @@ fun JarvisApp(viewModel: JarvisViewModel) {
 
     val chatWebViewCache = remember(context) { com.jarvisai.assistant.ui.components.ChatWebViewCache(context) }
     androidx.compose.runtime.CompositionLocalProvider(
-        com.jarvisai.assistant.ui.components.LocalChatWebViewCache provides chatWebViewCache
+        com.jarvisai.assistant.ui.components.LocalChatWebViewCache provides chatWebViewCache,
+        com.jarvisai.assistant.i18n.LocalLanguageVersion provides com.jarvisai.assistant.i18n.LanguageManager.version,
+        androidx.compose.ui.platform.LocalLayoutDirection provides (
+            if (com.jarvisai.assistant.i18n.LanguageManager.isRtl) {
+                androidx.compose.ui.unit.LayoutDirection.Rtl
+            } else {
+                androidx.compose.ui.unit.LayoutDirection.Ltr
+            }
+        )
     ) {
     JarvisHudTheme(themeMode = settings.themeMode) {
         ModalNavigationDrawer(
@@ -1225,6 +1261,8 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                 "notes" -> "Notes & To-Do"
                 "run_manager" -> "Live App Runner"
                 "mini_apps" -> "Agentra Mini-Apps"
+                "network" -> "Network Interceptor"
+                "private_space" -> "Private Space"
                 else -> "Agentra"
             }
 
@@ -2796,8 +2834,49 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                             }
                         }
 
+                        // 5b. PERSISTENT NETWORK INTERCEPTOR STAGE LAYER
+                        if (hasEverOpenedNetwork || activeScreen == "network") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zIndex(1f)
+                                    .graphicsLayer {
+                                        alpha = if (activeScreen == "network") 1f else 0f
+                                        translationX = if (activeScreen == "network") 0f else 100000f
+                                    }
+                            ) {
+                                com.jarvisai.assistant.ui.netcap.NetworkScreen(
+                                    isVisible = activeScreen == "network",
+                                    onClose = {
+                                        previousActiveScreen = activeScreen
+                                        activeScreen = "home"
+                                    },
+                                    onOpenInIde = { path ->
+                                        val file = File(path)
+                                        if (file.exists()) {
+                                            hasEverOpenedIde = true
+                                            selectedIdeFile = file
+                                            com.jarvisai.assistant.terminal.WorkspaceSyncManager.requestOpenFileInIde(file.absolutePath)
+                                            previousActiveScreen = activeScreen
+                                            activeScreen = "ide"
+                                        }
+                                    },
+                                    onAskAi = { text ->
+                                        promptInput = text
+                                        previousActiveScreen = activeScreen
+                                        activeScreen = "home"
+                                    },
+                                    onOpenSettings = {
+                                        settingsInitialSection = com.jarvisai.assistant.ui.settings.SettingsSection.NETCAP
+                                        previousActiveScreen = activeScreen
+                                        activeScreen = "settings"
+                                    }
+                                )
+                            }
+                        }
+
                         // 6. AUXILIARY & SUB-SCREENS
-                        if (activeScreen !in setOf("home", "ide", "terminal", "files", "browser")) {
+                        if (activeScreen !in setOf("home", "ide", "terminal", "files", "browser", "network")) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -2813,6 +2892,10 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                             "notes" -> com.jarvisai.assistant.ui.screens.NotesScreen(onBack = { activeScreen = "home" })
 
                             "mini_apps" -> com.jarvisai.assistant.ui.screens.MiniAppsScreen(onBack = { activeScreen = "home" })
+
+                            "private_space" -> com.jarvisai.assistant.ui.privatespace.PrivateSpaceScreen(
+                                onClose = { activeScreen = "home" }
+                            )
 
                             "run_manager" -> com.jarvisai.assistant.ui.screens.RunScreen(
                                 onBack = { activeScreen = "home" },
@@ -3233,6 +3316,8 @@ fun JarvisApp(viewModel: JarvisViewModel) {
 
                         // Agentra Edge Dock / Floating Workspace Switcher (always above persistent BrowserScreen at zIndex 5f)
                         if (activeScreen != "permissions") {
+                            val pageOverviewMode = com.jarvisai.assistant.ui.settings.rememberPageOverviewMode()
+                            val overviewPillScale by authPrefs.overviewPillScale.collectAsStateWithLifecycle()
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -3250,8 +3335,19 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                         val target = previousActiveScreen ?: "home"
                                         previousActiveScreen = activeScreen
                                         activeScreen = target
-                                    }
+                                    },
+                                    tapOpensOverview = (pageOverviewMode == "SWITCHER"),
+                                    onOpenOverview = { showPageOverview = true }
                                 )
+                                if (pageOverviewMode == "OWN_PILL") {
+                                    com.jarvisai.assistant.ui.components.PageOverviewFloatingPill(
+                                        scale = overviewPillScale,
+                                        onClick = { showPageOverview = true },
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(end = 14.dp, bottom = 92.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -3553,6 +3649,57 @@ fun JarvisApp(viewModel: JarvisViewModel) {
             }
 
             com.jarvisai.assistant.ui.components.UserConfirmHost()
+
+            com.jarvisai.assistant.ui.components.PageOverviewOverlay(
+                visible = showPageOverview,
+                activeScreen = activeScreen,
+                chatWorking = isChatLoading || isAgenticLoopRunning,
+                onSelectScreen = { route ->
+                    if (route != activeScreen) {
+                        previousActiveScreen = activeScreen
+                        activeScreen = route
+                    }
+                },
+                onDismiss = { showPageOverview = false }
+            )
+
+            com.jarvisai.assistant.ui.components.PetOverlay(
+                prefs = authPrefs,
+                agentWorking = agentWorkingFlow,
+                onOpenSettings = {
+                    settingsInitialSection = com.jarvisai.assistant.ui.settings.SettingsSection.PETS
+                    previousActiveScreen = activeScreen
+                    activeScreen = "settings"
+                }
+            )
+
+            val networkInspectorEnabled by com.jarvisai.assistant.data.remote.inspector.NetworkInspectorManager.enabledFlow.collectAsStateWithLifecycle()
+            if (networkInspectorEnabled && activeScreen != "settings") {
+                com.jarvisai.assistant.ui.components.FloatingNetworkInspectorBubble(
+                    onClick = {
+                        settingsInitialSection = com.jarvisai.assistant.ui.settings.SettingsSection.SERVERS
+                        previousActiveScreen = activeScreen
+                        activeScreen = "settings"
+                    }
+                )
+            }
+
+            if (showBetaOffNotice) {
+                com.jarvisai.assistant.ui.updater.BetaOffNoticeDialog(
+                    onDismiss = {
+                        com.jarvisai.assistant.data.updater.BetaUpdates.offNoticeShown(context)
+                        showBetaOffNotice = false
+                    }
+                )
+            }
+
+            com.jarvisai.assistant.i18n.LanguageUpdateCheck.offer?.let { offer ->
+                com.jarvisai.assistant.ui.updater.LanguageUpdateDialog(
+                    offer = offer,
+                    onNotNow = { com.jarvisai.assistant.i18n.LanguageUpdateCheck.notNow(context) },
+                    onDone = { com.jarvisai.assistant.i18n.LanguageUpdateCheck.clear() }
+                )
+            }
         }
     }
     }

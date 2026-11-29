@@ -8,6 +8,7 @@ import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.OverscrollEffect
 import androidx.compose.foundation.overscroll
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
@@ -199,6 +200,22 @@ fun Modifier.bouncyOverscroll(
 @Composable
 fun Modifier.bouncyVerticalScroll(state: androidx.compose.foundation.ScrollState): Modifier =
     this.verticalScroll(state).bouncyOverscroll()
+
+class BouncyLazyScroll(
+    val modifier: Modifier,
+    val userScrollEnabled: Boolean,
+    val overscrollEffect: OverscrollEffect
+)
+
+@Composable
+fun rememberBouncyLazyScroll(state: LazyListState): BouncyLazyScroll {
+    val effect = rememberBouncyOverscrollEffect()
+    return BouncyLazyScroll(
+        modifier = Modifier.overscroll(effect),
+        userScrollEnabled = true,
+        overscrollEffect = effect
+    )
+}
 
 /**
  * Wraps the Compose hierarchy to disable Android's harsh stretch overscroll and provide

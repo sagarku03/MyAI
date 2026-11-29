@@ -29,6 +29,13 @@ import androidx.compose.ui.graphics.Color as ComposeColor
  */
 class FloatingChatActivity : ComponentActivity() {
 
+    private var appFontScale: Float = 1f
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        appFontScale = com.jarvisai.assistant.theme.AppFontScale.applyTo(this, newBase)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -49,16 +56,21 @@ class FloatingChatActivity : ComponentActivity() {
 
         setContent {
             val settings by vm.userSettings.collectAsStateWithLifecycle()
-            JarvisHudTheme(themeMode = settings.themeMode) {
-                Surface(modifier = Modifier.fillMaxSize(), color = ComposeColor.Transparent) {
-                    FloatingBubbleContent(
-                        viewModel = vm,
-                        onOpenFull = {
-                            startActivity(openFullIntent(this@FloatingChatActivity))
-                            finish()
-                        },
-                        onClose = { finish() }
-                    )
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.jarvisai.assistant.theme.LocalAppFontScale provides appFontScale,
+                com.jarvisai.assistant.i18n.LocalLanguageVersion provides com.jarvisai.assistant.i18n.LanguageManager.version
+            ) {
+                JarvisHudTheme(themeMode = settings.themeMode) {
+                    Surface(modifier = Modifier.fillMaxSize(), color = ComposeColor.Transparent) {
+                        FloatingBubbleContent(
+                            viewModel = vm,
+                            onOpenFull = {
+                                startActivity(openFullIntent(this@FloatingChatActivity))
+                                finish()
+                            },
+                            onClose = { finish() }
+                        )
+                    }
                 }
             }
         }

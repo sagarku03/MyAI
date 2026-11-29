@@ -75,5 +75,7 @@ data class EditorThemeColors(
             tag = 0xFF38BDF8.toInt(),
             attribute = 0xFF67E8F9.toInt()
         )
+
+        fun fromAppTheme(): EditorThemeColors = ANTIGEM_DARK
     }
 }

@@ -650,4 +650,89 @@ class AuthPreferences private constructor(context: Context) {
             .putString("edge_header_value", currentEdgeHeaderValue)
             .apply()
     }
+
+    // --- Phase 3 Preferences: Pets, App Font Scale & Floating Switcher Overview ---
+
+    private val _isGemmyEnabled by lazy { MutableStateFlow(prefs.getBoolean("is_gemmy_enabled", false)) }
+    val isGemmyEnabled: StateFlow<Boolean> get() = _isGemmyEnabled.asStateFlow()
+
+    fun getGemmyEnabledSync(): Boolean = prefs.getBoolean("is_gemmy_enabled", false)
+
+    fun setGemmyEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("is_gemmy_enabled", enabled).apply()
+        _isGemmyEnabled.value = enabled
+    }
+
+    private val _hasSeenGemmyIntro by lazy { MutableStateFlow(prefs.getBoolean("has_seen_gemmy_intro", true)) }
+    val hasSeenGemmyIntro: StateFlow<Boolean> get() = _hasSeenGemmyIntro.asStateFlow()
+
+    fun setHasSeenGemmyIntro(seen: Boolean) {
+        prefs.edit().putBoolean("has_seen_gemmy_intro", seen).apply()
+        _hasSeenGemmyIntro.value = seen
+    }
+
+    private val _petSettingsJson by lazy { MutableStateFlow(prefs.getString("pet_settings_json", "") ?: "") }
+    val petSettingsJson: StateFlow<String> get() = _petSettingsJson.asStateFlow()
+
+    @Synchronized
+    fun updatePetSettingsJson(transform: (String) -> String) {
+        val updated = transform(prefs.getString("pet_settings_json", "") ?: "")
+        prefs.edit().putString("pet_settings_json", updated).apply()
+        _petSettingsJson.value = updated
+    }
+
+    private val _pageOverviewMode by lazy { MutableStateFlow(getPageOverviewModeSync()) }
+    val pageOverviewMode: StateFlow<String> get() = _pageOverviewMode.asStateFlow()
+    fun getPageOverviewModeSync(): String = prefs.getString("page_overview_mode", "SWITCHER") ?: "SWITCHER"
+    fun savePageOverviewMode(mode: String) {
+        prefs.edit().putString("page_overview_mode", mode).apply()
+        _pageOverviewMode.value = mode
+    }
+
+    private val _pageOverviewLayout by lazy { MutableStateFlow(getPageOverviewLayoutSync()) }
+    val pageOverviewLayout: StateFlow<String> get() = _pageOverviewLayout.asStateFlow()
+    fun getPageOverviewLayoutSync(): String = prefs.getString("page_overview_layout", "LARGE") ?: "LARGE"
+    fun savePageOverviewLayout(layout: String) {
+        prefs.edit().putString("page_overview_layout", layout).apply()
+        _pageOverviewLayout.value = layout
+    }
+
+    private val _pageOverviewKeepScroll by lazy { MutableStateFlow(getPageOverviewKeepScrollSync()) }
+    val pageOverviewKeepScroll: StateFlow<Boolean> get() = _pageOverviewKeepScroll.asStateFlow()
+    fun getPageOverviewKeepScrollSync(): Boolean = prefs.getBoolean("page_overview_keep_scroll", true)
+    fun savePageOverviewKeepScroll(keep: Boolean) {
+        prefs.edit().putBoolean("page_overview_keep_scroll", keep).apply()
+        _pageOverviewKeepScroll.value = keep
+    }
+
+    private val _floatingSwitcherScale by lazy { MutableStateFlow(getFloatingSwitcherScaleSync()) }
+    val floatingSwitcherScale: StateFlow<Float> get() = _floatingSwitcherScale.asStateFlow()
+    fun getFloatingSwitcherScaleSync(): Float = prefs.getFloat("floating_switcher_scale", 1f).coerceIn(0.6f, 1.4f)
+    fun saveFloatingSwitcherScale(scale: Float) {
+        val clamped = scale.coerceIn(0.6f, 1.4f)
+        prefs.edit().putFloat("floating_switcher_scale", clamped).apply()
+        _floatingSwitcherScale.value = clamped
+    }
+
+    private val _overviewPillScale by lazy { MutableStateFlow(getOverviewPillScaleSync()) }
+    val overviewPillScale: StateFlow<Float> get() = _overviewPillScale.asStateFlow()
+    fun getOverviewPillScaleSync(): Float = prefs.getFloat("overview_pill_scale", 1f).coerceIn(0.6f, 1.4f)
+    fun saveOverviewPillScale(scale: Float) {
+        val clamped = scale.coerceIn(0.6f, 1.4f)
+        prefs.edit().putFloat("overview_pill_scale", clamped).apply()
+        _overviewPillScale.value = clamped
+    }
+
+    private val _floatingSwitcherHandleIcon by lazy { MutableStateFlow(getFloatingSwitcherHandleIconSync()) }
+    val floatingSwitcherHandleIcon: StateFlow<String> get() = _floatingSwitcherHandleIcon.asStateFlow()
+    fun getFloatingSwitcherHandleIconSync(): String = prefs.getString("floating_switcher_handle_icon", "grid") ?: "grid"
+    fun saveFloatingSwitcherHandleIcon(icon: String) {
+        prefs.edit().putString("floating_switcher_handle_icon", icon).apply()
+        _floatingSwitcherHandleIcon.value = icon
+    }
+
+    fun getAppFontScaleSync(): Float = prefs.getFloat("app_font_scale", 1f).coerceIn(0.75f, 1.30f)
+    fun saveAppFontScale(scale: Float) {
+        prefs.edit().putFloat("app_font_scale", scale.coerceIn(0.75f, 1.30f)).apply()
+    }
 }

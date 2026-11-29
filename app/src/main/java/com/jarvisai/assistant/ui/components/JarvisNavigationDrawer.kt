@@ -1615,6 +1615,12 @@ private fun JarvisToolsDrawerBody(
             DrawerItem(Icons.Default.Apps, "Agentra Mini-Apps", itemAccent, "drawer_item_mini_apps") {
                 onNavigateDestination("mini_apps"); onCloseDrawer()
             }
+            DrawerItem(Icons.Default.Language, "Network Interceptor", itemAccent, "drawer_item_network") {
+                onNavigateDestination("network"); onCloseDrawer()
+            }
+            DrawerItem(Icons.Default.Security, "Private Space Vault", itemAccent, "drawer_item_private_space") {
+                onNavigateDestination("private_space"); onCloseDrawer()
+            }
             DrawerItem(Icons.Default.AutoMode, "Live App Runner (:2239)", itemAccent, "drawer_item_run_manager") {
                 onNavigateDestination("run_manager"); onCloseDrawer()
             }

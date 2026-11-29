@@ -273,6 +273,31 @@ class AndroidLocalBridgeServer private constructor() {
                 return
             }
 
+            if (request.path == "/network" && !request.method.equals("GET", ignoreCase = true)) {
+                val ctx = appContext
+                if (ctx != null) {
+                    val (code, contentType, text) = runBlocking {
+                        com.jarvisai.assistant.data.netcap.NetcapManager.proxyMcp(ctx, request.method, request.body)
+                    }
+                    val respBytes = text.toByteArray(Charsets.UTF_8)
+                    val statusLine = when (code) {
+                        202 -> "202 Accepted"
+                        405 -> "405 Method Not Allowed"
+                        in 200..299 -> "$code OK"
+                        else -> "$code Error"
+                    }
+                    val hdr = "HTTP/1.1 $statusLine\r\n" +
+                        "Content-Type: $contentType; charset=utf-8\r\n" +
+                        corsHeaderBlock +
+                        "Content-Length: ${respBytes.size}\r\n" +
+                        "Connection: close\r\n\r\n"
+                    output.write(hdr.toByteArray(Charsets.UTF_8))
+                    if (respBytes.isNotEmpty()) output.write(respBytes)
+                    output.flush()
+                    return
+                }
+            }
+
             if (request.method.equals("GET", ignoreCase = true)) {
                 val acceptHeader = request.headers["accept"].orEmpty()
                 val userAgent = request.headers["user-agent"].orEmpty()
@@ -296,7 +321,7 @@ class AndroidLocalBridgeServer private constructor() {
                     .put("server", "AgentraEmbeddedMcp")
                     .put("connected", true)
                     .put("path", request.path)
-                    .put("endpoints", JSONArray(listOf("/mcp", "/browser", "/mcp/browser", "/filesystem", "/terminal", "/android", "/jarvis", "/flow", "/notes", "/theme", "/skills", "/plugins", "/extension_developer", "/mini_app_developer", "/api/agy/cli")))
+                    .put("endpoints", JSONArray(listOf("/mcp", "/browser", "/mcp/browser", "/filesystem", "/terminal", "/android", "/jarvis", "/flow", "/notes", "/theme", "/language", "/network", "/skills", "/plugins", "/extension_developer", "/mini_app_developer", "/api/agy/cli")))
                     .put("toolCount", toolNames.length())
                     .put("tools", toolNames)
                     .toString()
@@ -567,6 +592,8 @@ class AndroidLocalBridgeServer private constructor() {
                             lowerPath.contains("filesystem") -> "filesystem"
                             lowerPath.contains("terminal") -> "terminal_mcp"
                             lowerPath.contains("android") -> "android_mcp"
+                            lowerPath.contains("language") -> "language_mcp"
+                            lowerPath.contains("network") -> "network_mcp"
                             else -> "AgentraEmbeddedMcp"
                         }
                         val res = JSONObject().apply {
@@ -574,6 +601,8 @@ class AndroidLocalBridgeServer private constructor() {
                             if (isBrowserEndpoint) {
                                 val reaNote = appContext?.let { com.jarvisai.assistant.data.rea.ReaManager.browserMcpNote(it) } ?: ""
                                 put("instructions", com.jarvisai.assistant.browser.mcp.BrowserMcp.INSTRUCTIONS + reaNote)
+                            } else if (lowerPath.contains("language")) {
+                                put("instructions", com.jarvisai.assistant.i18n.LanguageMcp.INSTRUCTIONS)
                             } else if (isExtDevEndpoint) {
                                 put(
                                     "instructions",
@@ -702,6 +731,7 @@ class AndroidLocalBridgeServer private constructor() {
             clean.contains("flow") -> FlowMcpBridge.listTools()
             clean.contains("notes") -> NotesMcpBridge.listTools()
             clean.contains("theme") -> ThemeMcpBridge.listTools()
+            clean.contains("language") -> com.jarvisai.assistant.i18n.LanguageMcp.tools()
             clean.contains("skills") || clean.contains("plugins") -> McpEcosystemBridge.listAuthoringAndManagementTools()
             clean.contains("extension_developer") -> {
                 val combined = JSONArray()
@@ -754,6 +784,10 @@ class AndroidLocalBridgeServer private constructor() {
             toolName.startsWith("jarvis_") -> JarvisMemoryMcpBridge.callTool(toolName, args)
             toolName.startsWith("notes_") -> NotesMcpBridge.callTool(toolName, args)
             toolName.startsWith("theme_") -> ThemeMcpBridge.callTool(toolName, args)
+            toolName.startsWith("language_") -> {
+                val ctx = appContext ?: return JSONObject().put("error", "Context unavailable")
+                com.jarvisai.assistant.i18n.LanguageMcp.call(ctx, toolName, args)
+            }
             toolName.startsWith("flow_") || toolName.startsWith("deepx_") -> FlowMcpBridge.callTool(toolName, args)
             toolName.startsWith("webview_extension_") -> {
                 val ctx = appContext ?: return JSONObject().put("error", "Context unavailable")

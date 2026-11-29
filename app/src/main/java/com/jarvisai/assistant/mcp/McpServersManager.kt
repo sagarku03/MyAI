@@ -169,6 +169,26 @@ object McpServersManager {
                 readme = "# Filesystem MCP\nExposes directory listing, file reads/writes, and tree inspection inside configured workspace paths."
             ),
             CascadeCatalogPlugin(
+                id = "network_mcp",
+                title = "Network Interceptor MCP",
+                description = "Inspect app HTTP/H2/WebSocket traffic, set breakpoints, replay requests, and read netcap diagnostics.",
+                trustLevel = "TRUSTED",
+                isRemote = true,
+                serverUrl = "$localBase/network",
+                category = "Built-in Android",
+                readme = "# Network Interceptor MCP\nProxies `/network` on port `${JarvisHubConfig.ISOLATED_MCP_PORT}` to the on-device `netcap` engine."
+            ),
+            CascadeCatalogPlugin(
+                id = "language_mcp",
+                title = "Language Pack Translator MCP",
+                description = "List, switch, create, and translate Agentra interface language packs live.",
+                trustLevel = "TRUSTED",
+                isRemote = true,
+                serverUrl = "$localBase/language",
+                category = "Built-in Android",
+                readme = "# Language MCP\nRuns on `127.0.0.1:${JarvisHubConfig.ISOLATED_MCP_PORT}/language` via `LanguageMcp`."
+            ),
+            CascadeCatalogPlugin(
                 id = "context7",
                 title = "Context7 Up-to-Date Docs",
                 description = "Fetch version-exact API documentation and code snippets for Android, React, Python & Kotlin libs.",
@@ -458,13 +478,14 @@ object McpServersManager {
         val url = spec.serverUrl.trim()
         val isLocalEmbedded = url.startsWith("http://127.0.0.1:${JarvisHubConfig.ISOLATED_MCP_PORT}") ||
             url.startsWith("http://127.0.0.1:${JarvisHubConfig.ISOLATED_BROWSER_MCP_PORT}") ||
-            spec.serverName in setOf("agentra-android-mcp", "agentra-browser-mcp", "jarvis-android-mcp", "jarvis-browser-mcp", "filesystem", "jarvis_mcp", "browser_mcp", "android_mcp")
+            spec.serverName in setOf("agentra-android-mcp", "agentra-browser-mcp", "jarvis-android-mcp", "jarvis-browser-mcp", "filesystem", "jarvis_mcp", "browser_mcp", "android_mcp", "language_mcp")
         if (!isLocalEmbedded) return emptyList()
 
         val path = when {
             url.isNotBlank() -> "/" + url.substringAfter("://").substringAfter("/", "mcp")
             spec.serverName.contains("browser") -> "/mcp/browser"
             spec.serverName == "filesystem" -> "/filesystem"
+            spec.serverName == "language_mcp" -> "/language"
             else -> "/mcp"
         }
         val rawResp = AndroidLocalBridgeServer.instance.processRpcJson(

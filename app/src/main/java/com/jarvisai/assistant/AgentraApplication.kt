@@ -27,6 +27,13 @@ class AgentraApplication : Application() {
         com.jarvisai.assistant.data.memory.AgentMemory.init(this)
         com.jarvisai.assistant.data.remote.PromptExpansion.init(this)
         com.jarvisai.assistant.agent.agy.AgyCloud.init(this)
+        com.jarvisai.assistant.i18n.LanguageManager.init(this)
+        com.jarvisai.assistant.data.egm.EgmManager.init(this)
+        com.jarvisai.assistant.data.netcap.NetcapManager.init(this)
+        com.jarvisai.assistant.ui.components.AppToastHelper.init(this)
+        runCatching {
+            com.jarvisai.assistant.data.updater.UpdateCheckWorker.schedule(this)
+        }
         runCatching {
             HermesConsciousnessVault.ensureInitialized(this)
             ChargingTelemetryManager.register(this)

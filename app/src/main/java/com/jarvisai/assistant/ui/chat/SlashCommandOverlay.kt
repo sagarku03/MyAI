@@ -41,6 +41,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +75,7 @@ fun SlashCommandOverlay(
     onSelectCommand: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val commands = remember {
+    val baseCommands = remember {
         listOf(
             SlashCommandItem("/plan", "Antigravity Planning Mode: draft task.md & implementation plan", Icons.AutoMirrored.Filled.Assignment, "Antigravity"),
             SlashCommandItem("/fast", "Switch to Fast Mode for direct localized execution", Icons.Default.Bolt, "Antigravity"),
@@ -94,8 +96,13 @@ fun SlashCommandOverlay(
             SlashCommandItem("/git", "Check git status and active branch", Icons.Default.Commit, "Workspace")
         )
     }
+    val egmState by com.jarvisai.assistant.data.egm.EgmManager.state.collectAsState()
+    val egmSettings by com.jarvisai.assistant.data.egm.EgmManager.settings.collectAsState()
+    val commands = remember(baseCommands, egmState, egmSettings) {
+        com.jarvisai.assistant.data.egm.EgmManager.slashItems() + baseCommands
+    }
 
-    val filtered = remember(currentInput, isAntigravityActive) {
+    val filtered = remember(currentInput, isAntigravityActive, commands) {
         if (!currentInput.startsWith("/")) emptyList()
         else {
             val query = currentInput.removePrefix("/").trim().lowercase()

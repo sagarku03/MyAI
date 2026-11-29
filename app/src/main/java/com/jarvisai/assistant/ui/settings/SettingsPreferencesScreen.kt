@@ -59,9 +59,14 @@ import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.NetworkCheck
+import androidx.compose.material.icons.outlined.Pets
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.outlined.WifiTethering
@@ -167,16 +172,26 @@ enum class SettingsSection(val title: String, val subtitle: String) {
     PROJECT_CHECKPOINTS("Project Checkpoints", "Per-turn project snapshots, diff previews & file restore"),
     FILES_IN_APPS("Files in Other Apps", "Expose Agentra & Ubuntu files to Android system picker"),
     HOME_SCREEN("Widgets & Shortcuts", "Configure Glance home widgets, pinned shortcuts & ~/.shortcuts"),
-    TROUBLESHOOT("Troubleshoot & Diagnostics", "Inspect bridge, hub, agents, network & share scrubbed logs");
+    TROUBLESHOOT("Troubleshoot & Diagnostics", "Inspect bridge, hub, agents, network & share scrubbed logs"),
+    LANGUAGE("Language Packs", "App interface translations, community packs & AI reply language"),
+    LANGUAGE_TEXTS("Edit Language Texts", "Translate interface keys & review outdated texts"),
+    PETS("AI Desk Pets", "Floating mascot buddy, tricks & behavior"),
+    PET_EDIT("Customize Pet", "Choose name, colors & accessories"),
+    EGM("EGM Design & Review", "Elephant-Goldfish structured design & fresh-context reviews"),
+    NETCAP("Network Interceptor", "Per-app VPN capture, MITM CA certificate & network_mcp"),
+    UPDATES("Updates & Channel", "Beta updates opt-in & background release checks");
 
     val parent: SettingsSection
         get() = when (this) {
             AGY_CLI, AGY_CLOUD, MCP, SKILLS_PLUGINS, COMMANDS -> ANTIGRAVITY
-            CLAUDE, CODEX, OPENCODE, AGENT_MEMORY, PROJECT_CHECKPOINTS -> AGENTS
+            CLAUDE, CODEX, OPENCODE, AGENT_MEMORY, PROJECT_CHECKPOINTS, EGM -> AGENTS
             AGENT_HISTORY -> AGENT_MEMORY
+            LANGUAGE_TEXTS -> LANGUAGE
+            PET_EDIT -> PETS
+            NETCAP -> SERVERS
             TERMINAL_INSTALLER -> TERMINAL
             REA_GROUPS -> REA
-            CHANGELOG -> ABOUT
+            CHANGELOG, UPDATES -> ABOUT
             else -> MAIN
         }
 }
@@ -198,6 +213,8 @@ fun SettingsPreferencesScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var currentSection by remember(initialSection) { mutableStateOf(initialSection) }
+    var languageTextsId by remember { mutableStateOf("") }
+    var petEditId by remember { mutableStateOf("gemmy") }
     var showLocalToolsPopup by remember { mutableStateOf(false) }
     var showNetworkInspectorDialog by remember { mutableStateOf(false) }
 
@@ -209,6 +226,7 @@ fun SettingsPreferencesScreen(
     val agyCli by com.jarvisai.assistant.terminal.AgyCliManager.cliState.collectAsState()
 
     LaunchedEffect(Unit) {
+        com.jarvisai.assistant.i18n.LanguageRepo.prewarm()
         McpServersManager.refreshAll(context)
         SkillsAndPluginsManager.refreshSkills(context)
         SkillsAndPluginsManager.refreshInstalledPlugins(context)
@@ -546,8 +564,40 @@ fun SettingsPreferencesScreen(
                     SettingsSection.TROUBLESHOOT -> TroubleshootScreen(
                         onNavigate = { currentSection = it }
                     )
+                    SettingsSection.LANGUAGE -> LanguageScreen(
+                        onOpenTexts = { id ->
+                            languageTextsId = id
+                            currentSection = SettingsSection.LANGUAGE_TEXTS
+                        }
+                    )
+                    SettingsSection.LANGUAGE_TEXTS -> LanguageTextsScreen(
+                        id = languageTextsId,
+                        onOpen = { languageTextsId = it }
+                    )
+                    SettingsSection.PETS -> PetsSettingsScreen(
+                        onEditPet = { kind ->
+                            petEditId = kind.id
+                            currentSection = SettingsSection.PET_EDIT
+                        }
+                    )
+                    SettingsSection.PET_EDIT -> PetEditScreen(
+                        kind = com.jarvisai.assistant.ui.components.pet.PetKind.of(petEditId)
+                    )
+                    SettingsSection.EGM -> EgmScreen(
+                        cardBg = AgySettingsColors.CardBg,
+                        cardBorder = BorderStroke(1.dp, AgySettingsColors.CardBorder)
+                    )
+                    SettingsSection.NETCAP -> NetcapSettingsScreen(
+                        cardBg = AgySettingsColors.CardBg,
+                        cardBorder = BorderStroke(1.dp, AgySettingsColors.CardBorder)
+                    )
+                    SettingsSection.UPDATES -> UpdateSettingsScreen(
+                        cardBg = AgySettingsColors.CardBg,
+                        cardBorder = BorderStroke(1.dp, AgySettingsColors.CardBorder)
+                    )
                     SettingsSection.ABOUT -> AboutInfoSubScreen(
                         onOpenChangelog = { currentSection = SettingsSection.CHANGELOG },
+                        onOpenUpdates = { currentSection = SettingsSection.UPDATES },
                         onOpenOnboarding = onOpenOnboarding
                     )
                     else -> Unit
@@ -704,7 +754,10 @@ private fun MainSettingsMenu(
             listOf(
                 row(SettingsSection.THEMES, Icons.Outlined.Palette, AgySettingsColors.AccentPink, ThemeTerminal.currentPalette.name),
                 row(SettingsSection.APPEARANCE, Icons.Outlined.Tune, AgySettingsColors.GeminiPurple),
+                row(SettingsSection.LANGUAGE, Icons.Outlined.Translate, AgySettingsColors.AccentTeal, com.jarvisai.assistant.i18n.LanguageManager.current?.nativeName ?: "English"),
+                row(SettingsSection.PETS, Icons.Outlined.Pets, AgySettingsColors.Terracotta),
                 row(SettingsSection.SERVERS, Icons.Outlined.Dns, AgySettingsColors.Info, serverLabel, serverColor),
+                row(SettingsSection.NETCAP, Icons.Outlined.NetworkCheck, AgySettingsColors.QuotaGreen),
                 row(SettingsSection.CONNECT_PC, Icons.Outlined.Computer, AgySettingsColors.AccentIndigo)
             ),
             listOf(
@@ -759,6 +812,7 @@ private fun MainSettingsMenu(
             ),
             listOf(
                 row(SettingsSection.TROUBLESHOOT, Icons.Outlined.Build, AgySettingsColors.Warning),
+                row(SettingsSection.UPDATES, Icons.Outlined.SystemUpdate, AgySettingsColors.GeminiBlue),
                 row(SettingsSection.DATA_PROTECTION, Icons.Outlined.Security, AgySettingsColors.QuotaGreen),
                 row(SettingsSection.ABOUT, Icons.Outlined.Info, AgySettingsColors.GeminiPurple, "v${BuildConfig.VERSION_NAME}")
             )
@@ -923,6 +977,58 @@ private fun AppearanceSubScreen() {
                 }
             }
         }
+
+        // App Text Size (AppFontScale)
+        val authPrefs = remember(context) { com.jarvisai.assistant.data.preferences.AuthPreferences(context) }
+        val handleIcon by authPrefs.floatingSwitcherHandleIcon.collectAsState(initial = authPrefs.getFloatingSwitcherHandleIconSync())
+        val savedFontScale = remember { com.jarvisai.assistant.theme.AppFontScale.read(context) }
+        var draftFontScale by remember { mutableStateOf(savedFontScale) }
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = AgySettingsColors.CardBg),
+            border = BorderStroke(1.dp, AgySettingsColors.CardBorder)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("App Text Size", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = AgySettingsColors.TextPrimary)
+                        Text("Scale Agentra chrome independently of system display size", fontSize = 11.5.sp, color = AgySettingsColors.TextSecondary)
+                    }
+                    Text("${(draftFontScale * 100).toInt()}%", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AgySettingsColors.GeminiBlue)
+                }
+                androidx.compose.material3.Slider(
+                    value = draftFontScale,
+                    onValueChange = { draftFontScale = kotlin.math.round(it * 20f) / 20f },
+                    valueRange = com.jarvisai.assistant.theme.AppFontScale.MIN..com.jarvisai.assistant.theme.AppFontScale.MAX
+                )
+                if (kotlin.math.abs(draftFontScale - savedFontScale) > 0.005f) {
+                    Button(
+                        onClick = {
+                            com.jarvisai.assistant.theme.AppFontScale.save(context, draftFontScale)
+                            com.jarvisai.assistant.theme.AppFontScale.restart(context)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Apply & Reload Screen")
+                    }
+                }
+            }
+        }
+
+        // Floating Switcher & Workspace Overview
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = AgySettingsColors.CardBg),
+            border = BorderStroke(1.dp, AgySettingsColors.CardBorder)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                SwitcherOverviewOptions(handleIcon = handleIcon)
+            }
+        }
     }
 }
 
@@ -1042,7 +1148,13 @@ private fun AgentsHubSubScreen(
                 listOf(
                     SettingsRowItem(Icons.Outlined.SmartToy, AgySettingsColors.Terracotta, SettingsSection.CLAUDE.title, "CLI & Providers") { onNavigate(SettingsSection.CLAUDE) },
                     SettingsRowItem(Icons.Outlined.Code, AgySettingsColors.QuotaGreen, SettingsSection.CODEX.title, "App-Server") { onNavigate(SettingsSection.CODEX) },
-                    SettingsRowItem(Icons.Outlined.Dns, AgySettingsColors.AccentIndigo, SettingsSection.OPENCODE.title, "Providers & MCP") { onNavigate(SettingsSection.OPENCODE) }
+                    SettingsRowItem(Icons.Outlined.Dns, AgySettingsColors.AccentIndigo, SettingsSection.OPENCODE.title, "Providers & MCP") { onNavigate(SettingsSection.OPENCODE) },
+                    SettingsRowItem(
+                        icon = Icons.Outlined.Psychology,
+                        tint = AgySettingsColors.AccentTeal,
+                        title = SettingsSection.EGM.title,
+                        value = com.jarvisai.assistant.data.egm.EgmManager.state.collectAsState().value.label
+                    ) { onNavigate(SettingsSection.EGM) }
                 )
             )
         )
@@ -1808,6 +1920,7 @@ private fun AgyCloudSubScreen(
 @Composable
 private fun AboutInfoSubScreen(
     onOpenChangelog: () -> Unit,
+    onOpenUpdates: () -> Unit = {},
     onOpenOnboarding: () -> Unit
 ) {
     Column(
@@ -1828,6 +1941,9 @@ private fun AboutInfoSubScreen(
                     Icon(Icons.Outlined.NewReleases, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Release Notes & Changelog")
+                }
+                OutlinedButton(onClick = onOpenUpdates, modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)) {
+                    Text("Update Preferences & Beta Channel", color = AgySettingsColors.TextPrimary)
                 }
                 OutlinedButton(onClick = onOpenOnboarding, modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)) {
                     Text("Launch Onboarding Wizard", color = AgySettingsColors.TextPrimary)

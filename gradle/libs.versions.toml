@@ -67,6 +67,7 @@ shizuku = "13.1.5"
 androidxWebkit = "1.12.1"
 workManager = "2.10.0"
 glance = "1.2.0"
+bcprov = "1.78.1"
 
 # Google Services & Auth
 firebaseBom = "34.17.0"
@@ -150,6 +151,7 @@ jlatexmath-android = { module = "ru.noties:jlatexmath-android", version.ref = "j
 wire-runtime = { module = "com.squareup.wire:wire-runtime", version.ref = "wire" }
 wire-grpc-client = { module = "com.squareup.wire:wire-grpc-client", version.ref = "wire" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerializationJson" }
+bcprov-jdk18on = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bcprov" }
 shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
 shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
 

@@ -29,6 +29,17 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.AutoAwesomeMosaic
+import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.outlined.DragIndicator
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Hub
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.NetworkCheck
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,15 +88,33 @@ val DefaultSwitcherItems = listOf(
     SwitcherDestination("ide", "Sora IDE", Icons.Default.Code),
     SwitcherDestination("terminal", "Terminal", Icons.Default.Terminal),
     SwitcherDestination("files", "Files", Icons.Default.Folder),
-    SwitcherDestination("browser", "Browser", Icons.Default.Search)
+    SwitcherDestination("browser", "Browser", Icons.Default.Search),
+    SwitcherDestination("network", "Network Interceptor", Icons.Outlined.NetworkCheck),
+    SwitcherDestination("private_space", "Private Space", Icons.Outlined.Shield)
 )
+
+val PageOverviewPillIcon: ImageVector get() = Icons.Outlined.AutoAwesomeMosaic
+
+val FloatingSwitcherHandleIcons: List<Pair<String, ImageVector>> = listOf(
+    "grid" to Icons.Outlined.GridView,
+    "apps" to Icons.Outlined.Apps,
+    "dashboard" to Icons.Outlined.Dashboard,
+    "widgets" to Icons.Outlined.Widgets,
+    "layers" to Icons.Outlined.Layers,
+    "hub" to Icons.Outlined.Hub,
+    "drag" to Icons.Outlined.DragIndicator,
+    "spark" to Icons.Outlined.AutoAwesome
+)
+
+fun floatingSwitcherHandleIcon(id: String): ImageVector =
+    FloatingSwitcherHandleIcons.firstOrNull { it.first == id }?.second ?: FloatingSwitcherHandleIcons.first().second
 
 /**
  * Futuristic Jarvis Cyberpunk Edge Dock.
  * - Smoothly draggable anywhere vertically & horizontally, with magnetic left/right edge snapping.
  * - Uses measured IntSize via onSizeChanged so the dock never clips off the screen edge.
  * - Collapsed state: Glowing Arc Reactor edge pill.
- * - Tap to expand: Reveals 1-tap navigation rail to Chat, IDE, Terminal, Files, Browser.
+ * - Tap to expand: Reveals 1-tap navigation rail to Chat, IDE, Terminal, Files, Browser, Network, Vault.
  * - Double tap on collapsed pill: Bounces back to the previously active screen.
  * - Long-press: Flips between Vertical and Horizontal orientation.
  */
@@ -96,7 +125,9 @@ fun FloatingSwitcherWidget(
     onNavigate: (String) -> Unit,
     onNavigateBack: () -> Unit,
     modifier: Modifier = Modifier,
-    items: List<SwitcherDestination> = DefaultSwitcherItems
+    items: List<SwitcherDestination> = DefaultSwitcherItems,
+    tapOpensOverview: Boolean = false,
+    onOpenOverview: () -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -231,7 +262,7 @@ fun FloatingSwitcherWidget(
                                         onNavigateBack()
                                     } else {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        isExpanded = true
+                                        if (tapOpensOverview) onOpenOverview() else isExpanded = true
                                     }
                                     lastTapTime = now
                                 },

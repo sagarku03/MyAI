@@ -22,6 +22,12 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     private val TAG = "MainActivity"
+    private var appFontScale: Float = 1f
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(newBase)
+        appFontScale = com.jarvisai.assistant.theme.AppFontScale.applyTo(this, newBase)
+    }
 
     private val jarvisViewModel: JarvisViewModel by viewModels {
         JarvisViewModel.Factory(applicationContext)
@@ -32,12 +38,20 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         com.jarvisai.assistant.data.homescreen.HomeRouter.handle(applicationContext, intent)
+        com.jarvisai.assistant.ui.netcap.NetFloating.attach(applicationContext)
+        if (com.jarvisai.assistant.ui.netcap.NetFloating.handleIntent(intent)) {
+            com.jarvisai.assistant.ui.netcap.NetFloating.requestPage()
+        }
         configureLockScreenWakeup(intent)
         enableEdgeToEdge()
 
         com.jarvisai.assistant.ui.chat.JarvisViewModelHolder.register(jarvisViewModel)
         setContent {
-            JarvisApp(viewModel = jarvisViewModel)
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.jarvisai.assistant.theme.LocalAppFontScale provides appFontScale
+            ) {
+                JarvisApp(viewModel = jarvisViewModel)
+            }
         }
 
         // --- STEP 2: NON-BLOCKING BACKGROUND SERVICE INITIALIZATIONS ---
@@ -219,6 +233,9 @@ class MainActivity : ComponentActivity() {
         configureLockScreenWakeup(intent)
         onNewIntentAfterConfig@ run {
             com.jarvisai.assistant.data.homescreen.HomeRouter.handle(applicationContext, intent)
+            if (com.jarvisai.assistant.ui.netcap.NetFloating.handleIntent(intent)) {
+                com.jarvisai.assistant.ui.netcap.NetFloating.requestPage()
+            }
         }
     }
 
@@ -285,6 +302,7 @@ class MainActivity : ComponentActivity() {
         LiveVoiceSessionBridge.setAppInBackground(false)
         com.jarvisai.assistant.voice.agy.VoiceCallLauncher.setAppVisible(true)
         com.jarvisai.assistant.browser.BrowserSessionManager.instance.onAppBackgroundChanged(false)
+        com.jarvisai.assistant.i18n.LanguageUpdateCheck.start(applicationContext)
     }
 
     override fun onStop() {

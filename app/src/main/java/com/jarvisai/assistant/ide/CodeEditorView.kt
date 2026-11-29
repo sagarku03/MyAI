@@ -86,6 +86,15 @@ class CodeEditorView @JvmOverloads constructor(
         applySyntaxHighlighting(file.name)
     }
 
+    fun setFile(fileName: String, content: String) {
+        setText(content)
+        applySyntaxHighlighting(fileName)
+    }
+
+    fun applyThemeColors(theme: EditorThemeColors) {
+        runCatching { editor.colorScheme = buildColorScheme(theme) }
+    }
+
     fun setText(content: String) {
         isSettingContentProgrammatically = true
         try {
