@@ -1,11 +1,12 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.218",
-  "version_code": 40218,
-  "tag_name": "v4.0.218",
+  "version_name": "4.0.219",
+  "version_code": 40219,
+  "tag_name": "v4.0.219",
   "channel": "stable",
   "changelog": [
+    "fix(phase3): fix lambda parameter name in SettingsPreferencesScreen language subtitle",
     "fix(phase3): align Compose BOM APIs, LanguageMcp block bodies, A11y & EgmScreen helpers",
     "feat(phase3): add Netcap, PrivateSpace, EGM, i18n, AppFontScale, Desk Pets & Update preferences"
   ]
