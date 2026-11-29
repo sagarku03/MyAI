@@ -1055,7 +1055,7 @@ class AbuZarSuperpowersVerificationTest {
                 geminiApiService = com.jarvisai.assistant.data.network.GeminiApiService(),
                 toolExecutor = liveExecutor
             )
-            liveManager.appendTranscript("USER", "Flipkart par 50,000 laptop")
+            liveManager.appendSystemNotice("Flipkart par 50,000 laptop")
             assertTrue(liveManager.transcripts.value.isNotEmpty())
             liveManager.clearTranscripts()
             assertTrue(liveManager.transcripts.value.isEmpty())
