@@ -62,6 +62,7 @@ import com.jarvisai.assistant.adb.ShizukuShell
 import com.jarvisai.assistant.security.JarvisDeviceAdminReceiver
 import com.jarvisai.assistant.service.JarvisAccessibilityService
 import com.jarvisai.assistant.ui.components.bouncyOverscroll
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
