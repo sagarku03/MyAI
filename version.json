@@ -1,11 +1,12 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.211",
-  "version_code": 40211,
-  "tag_name": "v4.0.211",
+  "version_name": "4.0.212",
+  "version_code": 40212,
+  "tag_name": "v4.0.212",
   "channel": "stable",
   "changelog": [
+    "fix(ci): resolve Kotlin 1.7 Compose/coroutine/OkHttp compile errors",
     "feat(phase1): sync Antigem v2.0.6-beta.1 parity across Go bridge, STEM, extensions, memory, cloud, and multi-agent UI"
   ]
 }
