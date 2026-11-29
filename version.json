@@ -1,11 +1,11 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.207",
-  "version_code": 40207,
-  "tag_name": "v4.0.207",
+  "version_name": "4.0.208",
+  "version_code": 40208,
+  "tag_name": "v4.0.208",
   "channel": "stable",
   "changelog": [
-    "feat(agent): add Observe-Think-Act skill memory, goal scoring, parse retry, swipe/home & live event queue"
+    "fix(live-agent): repair YouTube search extraction, browser fallback, playback verification & honest STARTED status"
   ]
 }
