@@ -10,10 +10,7 @@ import android.text.format.DateUtils
 import android.view.View
 import android.view.accessibility.AccessibilityManager
 import android.view.inputmethod.EditorInfo
-import androidx.compose.ui.platform.AndroidClipboard
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.Clipboard
-import androidx.compose.ui.platform.nativeClipboardManager
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.PlatformTextInputInterceptor
@@ -48,8 +45,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.autofill.ContentDataType
-import androidx.compose.ui.semantics.contentDataType
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -80,10 +75,9 @@ internal fun Context.findActivity(): Activity? {
 }
 
 /**
- * Keeps a field out of Android autofill (Google Password Manager and other autofill apps): they are never offered its
- * value to save to their cloud, and never asked to fill it.
+ * Keeps a field out of Android autofill (View-level IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS is also set on PrivateSpaceScreen).
  */
-internal fun Modifier.noAutofill(): Modifier = semantics { contentDataType = ContentDataType.None }
+internal fun Modifier.noAutofill(): Modifier = this
 
 // ---------------- kept from tools ----------------
 
@@ -188,28 +182,24 @@ internal fun SpaceAlertDialog(
 }
 
 /**
- * The page's clipboard: whatever is copied on it (selected text, a text field's Copy or Cut) is copied like a secret
- * ([PrivateSpace.copySecret]: marked sensitive and Private Space's, cleared after the set time), not left on the
- * clipboard for good. Pasting works as usual.
- *
- * It must be an [AndroidClipboard]: Compose's text toolbar (long press in a field) reads the system clipboard through
- * `nativeClipboardManager`, which throws for any other Clipboard.
+ * The page's clipboard: whatever is copied on it is copied like a secret ([PrivateSpace.copySecret]: marked sensitive
+ * and Private Space's, cleared after the set time), not left on the clipboard for good. Pasting works as usual.
  */
-internal class SpaceClipboard(private val context: Context, private val platform: Clipboard) : AndroidClipboard {
-    override suspend fun getClipEntry(): ClipEntry? = platform.getClipEntry()
-
-    override suspend fun setClipEntry(clipEntry: ClipEntry?) {
-        val text = clipEntry?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-        if (text == null) platform.setClipEntry(clipEntry) else PrivateSpace.copySecret(context, text)
+internal class SpaceClipboard(
+    private val context: Context,
+    private val platform: androidx.compose.ui.platform.ClipboardManager
+) : androidx.compose.ui.platform.ClipboardManager by platform {
+    override fun setText(annotatedString: androidx.compose.ui.text.AnnotatedString) {
+        val text = annotatedString.text
+        if (text.isEmpty()) platform.setText(annotatedString) else PrivateSpace.copySecret(context, text)
     }
-
-    override val clipboardManager: android.content.ClipboardManager get() = platform.nativeClipboardManager
 }
 
 /**
  * Keyboards don't learn or keep history from anything typed on the page (Gboard and others type incognito). The flag
  * exists since Android 8; older keyboards may ignore it.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 internal val NoLearningTextInput = PlatformTextInputInterceptor { request, nextHandler ->
     val modified = PlatformTextInputMethodRequest { outAttributes ->
         request.createInputConnection(outAttributes).also {

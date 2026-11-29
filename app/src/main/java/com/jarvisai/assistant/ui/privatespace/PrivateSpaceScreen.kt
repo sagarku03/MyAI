@@ -24,7 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.InterceptPlatformTextInput
-import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -58,6 +58,7 @@ import com.jarvisai.assistant.i18n.L
  * screencap and the Recents picture come out black) and, on Android 14+, marked accessibility-data-sensitive (only
  * real accessibility tools such as TalkBack read it).
  */
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun PrivateSpaceScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -111,9 +112,9 @@ fun PrivateSpaceScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
     // made on the page are secrets (SpaceClipboard); keyboards don't learn what is typed here (NoLearningTextInput).
     // Dialogs inherit all three.
     val hideFromTools = !rememberRealAccessibilityOn()
-    val platformClipboard = LocalClipboard.current
+    val platformClipboard = LocalClipboardManager.current
     val spaceClipboard = remember(platformClipboard) { SpaceClipboard(context.applicationContext, platformClipboard) }
-    CompositionLocalProvider(LocalClipboard provides spaceClipboard, LocalSpaceHideFromTools provides hideFromTools) {
+    CompositionLocalProvider(LocalClipboardManager provides spaceClipboard, LocalSpaceHideFromTools provides hideFromTools) {
         InterceptPlatformTextInput(NoLearningTextInput) {
             Surface(modifier.fillMaxSize().hiddenFromTools(), color = MaterialTheme.colorScheme.background) {
                 when {

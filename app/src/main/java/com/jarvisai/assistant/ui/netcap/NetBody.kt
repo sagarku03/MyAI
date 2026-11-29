@@ -433,7 +433,7 @@ private fun ImageView(flowId: Long, side: String) {
     when {
         error != null -> Text(error!!, color = AppColors.danger, modifier = Modifier.padding(12.dp))
         path == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp)) }
-        else -> com.jarvisai.assistant.ide.ImageAssetViewer(file = File(path!!), onClose = {}, modifier = Modifier.fillMaxSize())
+        else -> com.jarvisai.assistant.ide.ImageAssetViewer(file = java.io.File(path!!), onClose = {}, modifier = Modifier.fillMaxSize())
     }
 }
 

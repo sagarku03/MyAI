@@ -298,8 +298,7 @@ fun LanguageScreen(onOpenTexts: (String) -> Unit) {
         modifier = Modifier.fillMaxSize().then(bounce.modifier),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        userScrollEnabled = bounce.userScrollEnabled,
-        overscrollEffect = bounce.overscrollEffect
+        userScrollEnabled = bounce.userScrollEnabled
     ) {
         item(key = "head", contentType = "head") {
             SectionTitle(Icons.Outlined.Translate, L.settings.language.appLanguage, L.settings.language.appLanguageAbout)
@@ -904,7 +903,7 @@ private fun LanguageDetailsSheet(
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState(), overscrollEffect = null)
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {

@@ -754,7 +754,14 @@ private fun MainSettingsMenu(
             listOf(
                 row(SettingsSection.THEMES, Icons.Outlined.Palette, AgySettingsColors.AccentPink, ThemeTerminal.currentPalette.name),
                 row(SettingsSection.APPEARANCE, Icons.Outlined.Tune, AgySettingsColors.GeminiPurple),
-                row(SettingsSection.LANGUAGE, Icons.Outlined.Translate, AgySettingsColors.AccentTeal, com.jarvisai.assistant.i18n.LanguageManager.current?.nativeName ?: "English"),
+                row(
+                    SettingsSection.LANGUAGE,
+                    Icons.Outlined.Translate,
+                    AgySettingsColors.AccentTeal,
+                    com.jarvisai.assistant.i18n.LanguageManager.let { mgr ->
+                        mgr.languages.firstOrNull { it.id == mgr.currentId }?.nativeName?.ifBlank { it.name } ?: "English"
+                    }
+                ),
                 row(SettingsSection.PETS, Icons.Outlined.Pets, AgySettingsColors.Terracotta),
                 row(SettingsSection.SERVERS, Icons.Outlined.Dns, AgySettingsColors.Info, serverLabel, serverColor),
                 row(SettingsSection.NETCAP, Icons.Outlined.NetworkCheck, AgySettingsColors.QuotaGreen),

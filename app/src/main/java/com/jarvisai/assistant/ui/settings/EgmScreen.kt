@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.toggleableState
@@ -508,4 +509,60 @@ private fun liteMissingNote(label: String?): String =
 
 private fun egmOpenUrl(context: android.content.Context, url: String) {
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+}
+
+private val Amber: Color get() = AgySettingsColors.Warning
+
+@Composable
+private fun StepCard(
+    step: Int,
+    title: String,
+    badge: String?,
+    cardBg: Color,
+    cardBorder: BorderStroke,
+    badgeColor: Color = QuotaGreen,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = cardBg), border = cardBorder) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("$step. $title", fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = AgySettingsColors.TextPrimary, modifier = Modifier.weight(1f).semantics { heading() })
+                if (badge != null) Pill(badge, badgeColor)
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun Pill(text: String, color: Color) {
+    Surface(shape = RoundedCornerShape(50), color = color.copy(alpha = 0.14f)) {
+        Text(text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = color, modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp))
+    }
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(text, fontSize = 12.5.sp, lineHeight = 17.sp, color = AgySettingsColors.TextSecondary)
+}
+
+@Composable
+private fun Mono(text: String) {
+    Surface(shape = RoundedCornerShape(8.dp), color = AgySettingsColors.CardBgElevated) {
+        Text(text, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = AgySettingsColors.TextPrimary, modifier = Modifier.fillMaxWidth().padding(10.dp))
+    }
+}
+
+@Composable
+private fun LogBox(lines: List<String>) {
+    Surface(shape = RoundedCornerShape(8.dp), color = AgySettingsColors.CardBgElevated) {
+        Text(
+            lines.takeLast(60).joinToString("\n"),
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.5.sp,
+            lineHeight = 14.sp,
+            color = AgySettingsColors.TextPrimary,
+            modifier = Modifier.fillMaxWidth().padding(10.dp)
+        )
+    }
 }

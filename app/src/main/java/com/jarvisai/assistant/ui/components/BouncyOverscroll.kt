@@ -201,12 +201,14 @@ fun Modifier.bouncyOverscroll(
 fun Modifier.bouncyVerticalScroll(state: androidx.compose.foundation.ScrollState): Modifier =
     this.verticalScroll(state).bouncyOverscroll()
 
+@OptIn(ExperimentalFoundationApi::class)
 class BouncyLazyScroll(
     val modifier: Modifier,
     val userScrollEnabled: Boolean,
     val overscrollEffect: OverscrollEffect
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun rememberBouncyLazyScroll(state: LazyListState): BouncyLazyScroll {
     val effect = rememberBouncyOverscrollEffect()

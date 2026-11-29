@@ -220,7 +220,8 @@ object LanguageMcp {
         return m
     }
 
-    suspend fun call(context: android.content.Context, name: String, args: JSONObject): JSONObject = try {
+    suspend fun call(context: android.content.Context, name: String, args: JSONObject): JSONObject {
+        return try {
         when (name) {
             "language_list" -> {
                 LanguageRepo.loadCached() // the saved community list: tells which downloaded languages have an update
@@ -414,5 +415,6 @@ object LanguageMcp {
         }
     } catch (e: Exception) {
         error("${name} failed: ${e.message ?: e.javaClass.simpleName}")
+    }
     }
 }
