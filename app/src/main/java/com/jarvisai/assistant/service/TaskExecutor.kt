@@ -1854,7 +1854,7 @@ object TaskExecutor {
             .replace(Regex(appKeyword, RegexOption.IGNORE_CASE), " ")
             .replace(
                 Regex(
-                    "\\b(open|launch|start|go|kholo|khol|chalu|karo|kar|de|do|kardo|par|pe|mein|me|aur|and|then|phir|fir|search|dhundo|find|karke|ka|ki|ke|ko|se|channel|video|videos|song|songs|gaana|gana|music|track|pehla|pehle|first|second|third|top|play|chalao|bajao|suno|sunao|dekho|subscribe|like|share|bhejo|link|wala|wali|kaun|kya|mera|mere|mujhe|aap|please|zara|any|some|random|browser|browsers|chrome|verify|playback|check|confirm|using|with|into|from|result|results|app|koi|bhi|kuch|ek|ya|karna|chahiye|on|in|at|for|the|to|a|an)\\b",
+                    "\\b(open|launch|start|go|kholo|khol|kholke|kholna|chalu|karo|kar|karni|karne|de|do|kardo|par|pe|mein|me|aur|and|then|phir|fir|search|dhundo|dhundho|dhoondh|find|karke|ka|ki|ke|ko|se|liye|liya|abhi|turant|jaldi|lagao|laga|jaake|jake|channel|video|videos|song|songs|gaana|gana|music|track|pehla|pehle|first|second|third|top|play|chalao|bajao|bajana|suno|sunao|sunana|dekho|subscribe|like|share|bhejo|link|wala|wali|kaun|kya|mera|mere|mujhe|aap|please|zara|any|some|random|browser|browsers|chrome|verify|playback|check|confirm|using|with|into|from|result|results|app|koi|bhi|kuch|ek|ya|karna|chahiye|on|in|at|for|the|to|a|an)\\b",
                     RegexOption.IGNORE_CASE
                 ),
                 " "
