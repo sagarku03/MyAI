@@ -379,6 +379,21 @@ fun JarvisApp(viewModel: JarvisViewModel) {
     }
 
     LaunchedEffect(Unit) {
+        com.jarvisai.assistant.data.render.RenderBundle.init(context)
+        com.jarvisai.assistant.data.context.GlobalContext.init(context)
+        com.jarvisai.assistant.data.memory.AgentMemory.init(context)
+        com.jarvisai.assistant.data.remote.PromptExpansion.init(context)
+        com.jarvisai.assistant.agent.agy.AgyCloud.init(context)
+    }
+
+    val cloudEnabled by com.jarvisai.assistant.agent.agy.AgyCloud.enabled.collectAsStateWithLifecycle()
+    LaunchedEffect(cloudEnabled, isAntigravityLoggedIn) {
+        if (cloudEnabled && isAntigravityLoggedIn) {
+            com.jarvisai.assistant.agent.agy.AgyCloud.refreshProjects()
+        }
+    }
+
+    LaunchedEffect(Unit) {
         AgyVoiceCall.conversationMoved.collect { newCid ->
             viewModel.selectSessionByExternalCascadeId(newCid)
             AgyVoiceChats.refresh(newCid, context)
@@ -964,6 +979,10 @@ fun JarvisApp(viewModel: JarvisViewModel) {
         }
     }
 
+    val chatWebViewCache = remember(context) { com.jarvisai.assistant.ui.components.ChatWebViewCache(context) }
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.jarvisai.assistant.ui.components.LocalChatWebViewCache provides chatWebViewCache
+    ) {
     JarvisHudTheme(themeMode = settings.themeMode) {
         ModalNavigationDrawer(
             drawerState = drawerState,
@@ -2150,7 +2169,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                                             if (parsedVoiceTurn != null) {
                                                                 parsedVoiceTurn.spoken.ifBlank { parsedVoiceTurn.voiceLine ?: "Voice request" }
                                                             } else {
-                                                                decodedUser.bodyText
+                                                                com.jarvisai.assistant.data.remote.PromptExpansion.collapse(decodedUser.bodyText)
                                                             }
                                                         }
                                                         var previewAttachment by remember {
@@ -3406,7 +3425,10 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                     onDismiss = { openAgyTranscriptRecord = null }
                 )
             }
+
+            com.jarvisai.assistant.ui.components.UserConfirmHost()
         }
+    }
     }
 }
 

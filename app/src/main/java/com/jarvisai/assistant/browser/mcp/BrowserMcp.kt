@@ -60,6 +60,7 @@ object BrowserMcp {
         "Read articles with browser_get_page_text. Refs stay valid until the page changes. Never click file inputs: use browser_upload_file. " +
         "If a page opens an alert/confirm/prompt, answer it with browser_handle_dialog. " +
         "Pass action_summary (2-5 clear plain words like \"Searching MC Stan on YouTube\" or \"Opening video\") on every action so the user can follow along. " +
+        "If REA website analysis is enabled and cannot connect, call browser_rea_connect first. " +
         "Omit tab_id to use the active tab; browser_list_tabs lists all tabs."
 
     private var activeCdpSession: CdpSession? = null
@@ -245,6 +246,11 @@ object BrowserMcp {
             put(toolDef(
                 "browser_list_tabs",
                 "List the in-app browser's tabs: id, URL, title, which is active, loading state, open dialogs, and view mode.",
+                emptyList()
+            ))
+            put(toolDef(
+                "browser_rea_connect",
+                "Switch on the DevTools bridge REA's website tools connect to (http://127.0.0.1:9222). It switches itself off after 10 minutes without use, so call this first when REA's website tools can't connect. Works only while website analysis with REA is on in Settings -> REA -> Websites.",
                 emptyList()
             ))
             put(toolDef(
@@ -746,7 +752,7 @@ object BrowserMcp {
             }
         )
 
-        if (name != "browser_list_tabs" && name != "browser_lock" && name != "browser_batch") {
+        if (name != "browser_list_tabs" && name != "browser_lock" && name != "browser_batch" && name != "browser_rea_connect") {
             manager.updateAgentStatus(active = true, summary = initialLabel)
             if (tabId.isNotBlank()) {
                 BrowserAgentIndicatorState.activity(tabId, initialLabel)
@@ -761,7 +767,7 @@ object BrowserMcp {
         try {
             // If an unanswered JS dialog is open and caller isn't handling it, warn cleanly
             val dialogTab = manager.listTabs().firstOrNull { it.activeJsDialog != null }
-            if (dialogTab != null && name != "browser_handle_dialog" && name != "browser_list_tabs" && name != "browser_lock") {
+            if (dialogTab != null && name != "browser_handle_dialog" && name != "browser_list_tabs" && name != "browser_lock" && name != "browser_rea_connect") {
                 val dlg = dialogTab.activeJsDialog!!
                 return@withContext JSONObject()
                     .put("error", "Tab ${dialogTab.id} has an open JavaScript ${dlg.type.name.lowercase()} dialog: \"${dlg.message}\". Call browser_handle_dialog first.")
@@ -770,6 +776,22 @@ object BrowserMcp {
             }
 
             when (name) {
+                "browser_rea_connect" -> {
+                    val ctx = context ?: BrowserSessionManager.instance.appContext
+                        ?: return@withContext JSONObject().put("error", "Browser context unavailable")
+                    if (!com.jarvisai.assistant.data.rea.ReaManager.isWebEnabled(ctx)) {
+                        JSONObject()
+                            .put("connected", false)
+                            .put("text", "Website analysis with REA is off in Agentra (Settings -> REA -> Websites): ask the user to turn it on.")
+                    } else {
+                        com.jarvisai.assistant.data.rea.ReaWebBridge.start(ctx)
+                        val st = com.jarvisai.assistant.data.rea.ReaWebBridge.state.value
+                        JSONObject()
+                            .put("connected", st.running)
+                            .put("endpoint", st.endpoint)
+                            .put("text", if (st.running) "The DevTools bridge for REA is on at ${st.endpoint}." else "Could not start it: ${st.error}")
+                    }
+                }
                 "browser_list_tabs" -> {
                     val activeId = manager.getActiveTab()?.id
                     val array = JSONArray()

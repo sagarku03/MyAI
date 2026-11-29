@@ -208,4 +208,12 @@ object PcConnect {
             runCatching { nsd.stopServiceDiscovery(listener) }
         }
     }
+
+    fun reopen(context: Context) {
+        val app = context.applicationContext
+        app.packageManager.getLaunchIntentForPackage(app.packageName)?.component?.let { component ->
+            app.startActivity(android.content.Intent.makeRestartActivityTask(component))
+        }
+        Runtime.getRuntime().exit(0)
+    }
 }

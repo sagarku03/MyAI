@@ -2,7 +2,13 @@ package com.jarvisai.assistant.terminal
 
 import android.content.Context
 import android.util.Log
+import com.jarvisai.assistant.agent.core.AgyBridgeService
 import com.jarvisai.assistant.agent.core.AgyOkHttpClient
+import com.jarvisai.assistant.adb.DeviceAccess
+import com.jarvisai.assistant.data.preferences.AuthPreferences
+import com.jarvisai.assistant.data.remote.JarvisHubConfig
+import com.jarvisai.assistant.data.remote.core.LocalDirectProxySelector
+import com.jarvisai.assistant.terminal.chroot.ChrootManager
 import com.jarvisai.assistant.util.IndiaTimeUtils
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,7 +71,10 @@ data class HubAuthSnapshot(
 object LocalServerManager {
 
     private const val TAG = "LocalServerManager"
-    private const val LEGACY_BRIDGE_BINARY_NAME = "agy_ide_bridge"
+    private const val BRIDGE_BINARY_NAME = "agy_ide_bridge"
+    private const val BRIDGE_ASSET = "agy_ide_bridge.xz"
+    private const val KEY_BRIDGE_LAST_UPDATE_TIME = "bridge_last_update_time"
+    private val bridgeUnpackLock = Any()
     private val LOGIN_URL_REGEX = Regex("""https://accounts\.google\.com/[^\s"'<>]+""")
 
     private val _status = MutableStateFlow<LocalServerStatus>(LocalServerStatus.Idle)
@@ -109,13 +118,25 @@ object LocalServerManager {
     private val EXTERNAL_BRAND_REGEX = Regex("""\bantigem\b""", RegexOption.IGNORE_CASE)
 
     private val serverScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var agyBridgeProcess: Process? = null
     private var agyHubProcess: Process? = null
     private var healthCheckJob: Job? = null
     private var hubMonitorJob: Job? = null
     @Volatile
     private var cachedAppContext: Context? = null
+    @Volatile
+    private var chrootBridgeMode = false
+    @Volatile
+    private var chrootContext: Context? = null
+    @Volatile
+    private var chrootLogProcess: Process? = null
+    private var chrootLogJob: Job? = null
+
+    private const val PREFS_CHROOT_BRIDGE = "jarvis_chroot_bridge_prefs"
+    private const val KEY_CHROOT_BRIDGE_COMMAND = "chroot_bridge_command"
 
     private val httpClient = OkHttpClient.Builder()
+        .proxySelector(LocalDirectProxySelector)
         .connectTimeout(3, TimeUnit.SECONDS)
         .readTimeout(3, TimeUnit.SECONDS)
         .build()
@@ -166,7 +187,8 @@ object LocalServerManager {
         if (tokenFile.exists() && tokenFile.canRead()) {
             val existing = runCatching { tokenFile.readText().trim().lowercase() }.getOrDefault("")
             if (existing.length == 12 && existing.all { it in 'a'..'z' || it in '0'..'9' }) {
-                com.jarvisai.assistant.agent.core.AgyOkHttpClient.setActiveFramedHeader(buildFramedHeader(existing))
+                AgyOkHttpClient.setActiveFramedHeader(buildFramedHeader(existing))
+                AuthPreferences.currentSecurityToken = existing
                 return existing
             }
         }
@@ -182,7 +204,8 @@ object LocalServerManager {
             tokenFile.setWritable(false, false)
             tokenFile.setWritable(true, true)
         }
-        com.jarvisai.assistant.agent.core.AgyOkHttpClient.setActiveFramedHeader(buildFramedHeader(generated))
+        AgyOkHttpClient.setActiveFramedHeader(buildFramedHeader(generated))
+        AuthPreferences.currentSecurityToken = generated
         return generated
     }
 
@@ -576,8 +599,12 @@ object LocalServerManager {
         maxWaitMs: Long = 10000L
     ): Boolean = withContext(Dispatchers.IO) {
         if (isAgyHubReachable()) {
-            val bridgePort = context?.let { getBridgePort(it) } ?: 2234
-            context?.let { JarvisIdeBridgeServer.instance.start(it.applicationContext, bridgePort) }
+            val bridgePort = context?.let { getBridgePort(it) } ?: JarvisHubConfig.ISOLATED_BRIDGE_PORT
+            context?.let {
+                if (!isGoBridgeHealthy(bridgePort)) {
+                    JarvisIdeBridgeServer.instance.start(it.applicationContext, bridgePort)
+                }
+            }
             if (_status.value !is LocalServerStatus.Running) {
                 _status.value = LocalServerStatus.Running(bridgePort)
             }
@@ -587,7 +614,9 @@ object LocalServerManager {
         hubLifecycleMutex.withLock {
             if (isAgyHubReachable()) {
                 val bridgePort = getBridgePort(ctx)
-                JarvisIdeBridgeServer.instance.start(ctx.applicationContext, bridgePort)
+                if (!isGoBridgeHealthy(bridgePort)) {
+                    JarvisIdeBridgeServer.instance.start(ctx.applicationContext, bridgePort)
+                }
                 if (_status.value !is LocalServerStatus.Running) {
                     _status.value = LocalServerStatus.Running(bridgePort)
                 }
@@ -600,7 +629,9 @@ object LocalServerManager {
             repeat(iterations) {
                 if (isAgyHubReachable()) {
                     val port = getBridgePort(ctx)
-                    JarvisIdeBridgeServer.instance.start(ctx.applicationContext, port)
+                    if (!isGoBridgeHealthy(port)) {
+                        JarvisIdeBridgeServer.instance.start(ctx.applicationContext, port)
+                    }
                     _status.value = LocalServerStatus.Running(port)
                     refreshDiagnostics(ctx)
                     return@withLock true
@@ -1564,27 +1595,324 @@ object LocalServerManager {
         }
     }
 
-    private fun cleanupLegacyExternalBridgeBinaries(context: Context) {
-        val candidates = listOf(
-            File(LocalEnvironmentManager.getBinDir(context), LEGACY_BRIDGE_BINARY_NAME),
-            File(LocalEnvironmentManager.getHomeDir(context), "bin/$LEGACY_BRIDGE_BINARY_NAME")
-        )
-        candidates.forEach { f ->
+    internal fun ensureBridgeBinary(context: Context): File? = synchronized(bridgeUnpackLock) {
+        val binDir = LocalEnvironmentManager.getBinDir(context)
+        val bridgeFile = File(binDir, BRIDGE_BINARY_NAME)
+        val prefs = context.getSharedPreferences(PREFS_SERVER_SECURITY, Context.MODE_PRIVATE)
+        val lastSavedUpdate = prefs.getLong(KEY_BRIDGE_LAST_UPDATE_TIME, 0L)
+        val currentUpdateTime = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                ).lastUpdateTime
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+            }
+        }.getOrDefault(0L)
+
+        val needsExtract = !bridgeFile.exists() || bridgeFile.length() < 1000L ||
+            (currentUpdateTime > 0L && currentUpdateTime != lastSavedUpdate)
+
+        if (needsExtract) {
             runCatching {
-                if (f.exists()) {
-                    f.delete()
-                    Log.i(TAG, "Removed legacy third-party bridge binary: ${f.absolutePath}")
+                binDir.mkdirs()
+                val tmp = File(binDir, "$BRIDGE_BINARY_NAME.tmp")
+                context.assets.open("bin/$BRIDGE_ASSET").use { raw ->
+                    XZInputStream(BufferedInputStream(raw, 64 * 1024)).use { xz ->
+                        tmp.outputStream().use { out -> xz.copyTo(out) }
+                    }
+                }
+                tmp.setExecutable(true, false)
+                tmp.setReadable(true, false)
+                runCatching { android.system.Os.chmod(tmp.absolutePath, 493) }
+                if (!tmp.renameTo(bridgeFile)) {
+                    bridgeFile.delete()
+                    tmp.renameTo(bridgeFile)
+                }
+                bridgeFile.setExecutable(true, false)
+                bridgeFile.setReadable(true, false)
+                runCatching { android.system.Os.chmod(bridgeFile.absolutePath, 493) }
+                if (currentUpdateTime > 0L) {
+                    prefs.edit().putLong(KEY_BRIDGE_LAST_UPDATE_TIME, currentUpdateTime).apply()
+                }
+                appendServerLog("${nowLogTimestamp()} [Bridge] Unpacked Go IDE bridge (${bridgeFile.length() / 1024} KB)")
+            }.onFailure { e ->
+                Log.w(TAG, "agy_ide_bridge unpack skipped/unavailable: ${e.message}")
+            }
+        }
+        runCatching { LocalEnvironmentManager.ensureBundledHelperScripts(context) }
+        bridgeFile.takeIf { it.exists() && it.length() > 1000L }
+    }
+
+    private fun isGoBridgeHealthy(port: Int): Boolean = try {
+        val req = Request.Builder().url("http://127.0.0.1:$port/api/health").get().build()
+        httpClient.newCall(req).execute().use { it.isSuccessful }
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun buildChrootBridgeCommand(
+        context: Context,
+        port: Int,
+        hubPort: Int,
+        secToken: String
+    ): String {
+        val prefs = AuthPreferences(context)
+        val bridgeBin = prefs.getChrootBridgeBinSync().trim().ifBlank { ChrootManager.BRIDGE_IN_CHROOT }
+        val agyBin = prefs.getChrootAgyBinSync().trim().ifBlank { "~/.local/bin/agy" }
+        val claudeBin = prefs.getChrootClaudeBinSync().trim()
+        val openCodeBin = prefs.getChrootOpenCodeBinSync().trim()
+        val codexBin = prefs.getChrootCodexBinSync().trim()
+        val tzOffsetSec = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
+        fun sq(s: String): String = "'" + s.replace("'", "'\\''") + "'"
+        val args = mutableListOf(
+            if (bridgeBin.startsWith("~")) bridgeBin else sq(bridgeBin),
+            "-f",
+            "--token", sq(secToken),
+            "-p", port.toString(),
+            "--hub-port", hubPort.toString(),
+            "--app-data-dir", sq(JarvisHubConfig.ISOLATED_APP_DATA_DIR),
+            "--tz-offset", tzOffsetSec.toString(),
+            "--no-proxy-headers",
+            "--bin", if (agyBin.startsWith("~")) agyBin else sq(agyBin)
+        )
+        if (claudeBin.isNotBlank()) args += listOf("--claude-bin", sq(claudeBin))
+        if (openCodeBin.isNotBlank()) args += listOf("--opencode-bin", sq(openCodeBin))
+        if (codexBin.isNotBlank()) args += listOf("--codex-bin", sq(codexBin))
+        return "export AGENTRA_MCP_URL=${sq(JarvisHubConfig.getMcpUrl())} " +
+            "AGY_APP_DATA_DIR=${sq(JarvisHubConfig.ISOLATED_APP_DATA_DIR)} " +
+            "GODEBUG='http2client=0,tlsmlkem=0'; " +
+            "exec ${args.joinToString(" ")}"
+    }
+
+    private fun tailChrootBridgeLogsLocked(context: Context) {
+        chrootLogJob?.cancel()
+        runCatching { chrootLogProcess?.destroyForcibly() }
+        chrootLogProcess = null
+        val cmdArgs = runCatching { ChrootManager.bridgeLogArgs(context) }.getOrNull() ?: return
+        chrootLogJob = serverScope.launch {
+            runCatching {
+                val proc = ProcessBuilder(*cmdArgs).redirectErrorStream(true).start()
+                chrootLogProcess = proc
+                proc.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        Log.d("ChrootIdeBridge", line)
+                        appendServerLog("[chroot-bridge] $line")
+                        com.jarvisai.assistant.ide.IdeDaemonLogBuffer.append("BRIDGE", line)
+                    }
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "chroot bridge log stream ended: ${e.message}")
+            }
+        }
+    }
+
+    private suspend fun requestBridgeShutdown(port: Int) = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("http://127.0.0.1:$port/api/shutdown")
+                .post("{}".toRequestBody(null))
+                .build()
+            httpClient.newCall(req).execute().close()
+        }
+    }
+
+    private suspend fun startChrootServerLocked(
+        context: Context,
+        forceRestart: Boolean,
+        secToken: String
+    ): Result<Unit> {
+        chrootContext = context
+        ChrootManager.init(context)
+        val start = ChrootManager.start(context, withBridge = true)
+        if (!start.ok) {
+            val err = "Ubuntu chroot start failed: ${start.message}"
+            Log.e(TAG, err)
+            appendServerLog("${nowLogTimestamp()} [Chroot Error] $err")
+            _status.value = LocalServerStatus.Error(err)
+            return Result.failure(IllegalStateException(err))
+        }
+        serverScope.launch { runCatching { DeviceAccess.ensureChrootCommands(context) } }
+        AuthPreferences(context).applyLocalRuntimeUrls(chroot = true)
+        val port = getBridgePort(context)
+        val hubPort = getHubPort(context)
+        val command = buildChrootBridgeCommand(context, port, hubPort, secToken)
+        val prefs = context.getSharedPreferences(PREFS_CHROOT_BRIDGE, Context.MODE_PRIVATE)
+        val reuse = !forceRestart && !start.bridgeUpdated && start.bridgePid != null &&
+            prefs.getString(KEY_CHROOT_BRIDGE_COMMAND, null) == command && isGoBridgeHealthy(port)
+        if (!reuse) {
+            if (start.bridgePid != null) {
+                requestBridgeShutdown(port)
+                kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                    while (isGoBridgeHealthy(port)) delay(250)
                 }
             }
+            val r = ChrootManager.startBridge(context, command)
+            if (!r.ok) {
+                val err = "Ubuntu chroot bridge start failed: ${r.message()}"
+                Log.e(TAG, err)
+                appendServerLog("${nowLogTimestamp()} [Chroot Error] $err")
+                _status.value = LocalServerStatus.Error(err)
+                return Result.failure(IllegalStateException(err))
+            }
+            prefs.edit().putString(KEY_CHROOT_BRIDGE_COMMAND, command).apply()
+        } else {
+            appendServerLog(" [✓] Reusing running Ubuntu chroot IDE bridge (pid ${start.bridgePid})")
+        }
+        var chrootReady = false
+        repeat(16) {
+            if (isGoBridgeHealthy(port)) {
+                chrootReady = true
+                return@repeat
+            }
+            delay(250)
+        }
+        chrootBridgeMode = true
+        tailChrootBridgeLogsLocked(context)
+        if (chrootReady) {
+            JarvisIdeBridgeServer.instance.stop()
+            AgyBridgeService.instance.connectWebSocket()
+            appendServerLog(" 🚀 Agentra Go IDE Bridge running inside Ubuntu chroot at http://127.0.0.1:$port")
+        } else {
+            appendServerLog(" ⚠️ Ubuntu chroot IDE bridge starting on http://127.0.0.1:$port")
+        }
+        _status.value = LocalServerStatus.Running(port)
+        startContinuousHubMonitor(context)
+        startHealthWatchdog(context)
+        refreshDiagnostics(context)
+        return Result.success(Unit)
+    }
+
+    fun onChrootStopped() {
+        chrootLogJob?.cancel()
+        runCatching { chrootLogProcess?.destroyForcibly() }
+        chrootLogProcess = null
+        if (!chrootBridgeMode) return
+        chrootBridgeMode = false
+        healthCheckJob?.cancel()
+        hubMonitorJob?.cancel()
+        runCatching { AgyBridgeService.instance.notifyLocalStopped() }
+        _status.value = LocalServerStatus.Stopped(0)
+    }
+
+    suspend fun stopServerCompletely() {
+        hubLifecycleMutex.withLock {
+            stopServerInternal()
+        }
+    }
+
+    suspend fun restartServerAndWait(context: Context) {
+        val appCtx = context.applicationContext
+        cachedAppContext = appCtx
+        hubLifecycleMutex.withLock {
+            _status.value = LocalServerStatus.Starting
+            stopServerInternal()
+            delay(250)
+        }
+        startServer(appCtx, forceRestart = true)
+        refreshDiagnostics(appCtx)
+    }
+
+    private fun launchGoIdeBridgeLocked(
+        context: Context,
+        bridgeFile: File,
+        port: Int,
+        hubPort: Int,
+        secToken: String,
+        agyBin: File?
+    ): Boolean {
+        return try {
+            runCatching {
+                bridgeFile.setExecutable(true, false)
+                android.system.Os.chmod(bridgeFile.absolutePath, 493)
+            }
+            val homeDir = LocalEnvironmentManager.getHomeDir(context).apply { mkdirs() }
+            val prefixDir = LocalEnvironmentManager.getPrefixDir(context).apply { mkdirs() }
+            val binDir = LocalEnvironmentManager.getBinDir(context)
+            val workspaceDir = com.jarvisai.assistant.ide.ActiveCodeEditorRegistry.currentProjectPath
+                ?.takeIf { it.isNotBlank() && File(it).exists() }
+                ?: LocalEnvironmentManager.getIsolatedProjectsDir(context).absolutePath
+            val tzOffsetSec = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000
+            val agyCmd = agyBin?.absolutePath ?: AuthPreferences(context).getAgyBinaryPathSync()
+            val claudeWrapper = LocalEnvironmentManager.getClaudeWrapperFile(context)
+            val claudeCmd = if (claudeWrapper.exists()) claudeWrapper.absolutePath
+            else AuthPreferences(context).getClaudeBinaryPathSync()
+            val openCodeCmd = AuthPreferences(context).getOpenCodeBinaryPathSync()
+            val codexCmd = AuthPreferences(context).getCodexBinaryPathSync()
+
+            val args = mutableListOf(
+                bridgeFile.absolutePath,
+                "-f",
+                "--token", secToken,
+                "-p", port.toString(),
+                "--hub-port", hubPort.toString(),
+                "--app-data-dir", JarvisHubConfig.ISOLATED_APP_DATA_DIR,
+                "--tz-offset", tzOffsetSec.toString(),
+                "--no-proxy-headers",
+                "--dir", workspaceDir
+            )
+            if (agyCmd.isNotBlank()) {
+                args += listOf("--bin", agyCmd)
+            }
+            if (claudeCmd.isNotBlank()) {
+                args += listOf("--claude-bin", claudeCmd)
+            }
+            if (openCodeCmd.isNotBlank()) {
+                args += listOf("--opencode-bin", openCodeCmd)
+            }
+            if (codexCmd.isNotBlank()) {
+                args += listOf("--codex-bin", codexCmd)
+            }
+
+            val pb = ProcessBuilder(args)
+            pb.directory(homeDir)
+            val env = pb.environment()
+            LocalEnvironmentManager.applyIsolatedToolEnvironment(context, env)
+            env["PREFIX"] = prefixDir.absolutePath
+            env["HOME"] = homeDir.absolutePath
+            env["TMPDIR"] = File(prefixDir, "tmp").apply { mkdirs() }.absolutePath
+            env["TZ"] = IndiaTimeUtils.IST_ZONE_ID
+            env["AGY_APP_DATA_DIR"] = JarvisHubConfig.ISOLATED_APP_DATA_DIR
+            env["AGENTRA_MCP_URL"] = JarvisHubConfig.getMcpUrl()
+            env["GODEBUG"] = "http2client=0,tlsmlkem=0"
+            env["PATH"] = "${binDir.absolutePath}:${homeDir.absolutePath}/.local/bin:${prefixDir.absolutePath}/bin:${prefixDir.absolutePath}/bin/applets:/system/bin:/system/xbin"
+            pb.redirectErrorStream(true)
+
+            runCatching { agyBridgeProcess?.destroyForcibly() }
+            val proc = pb.start()
+            agyBridgeProcess = proc
+            serverScope.launch {
+                runCatching {
+                    proc.inputStream.bufferedReader().useLines { lines ->
+                        lines.forEach { line ->
+                            Log.d("GoIdeBridge", line)
+                            appendServerLog("[bridge] $line")
+                            com.jarvisai.assistant.ide.IdeDaemonLogBuffer.append("BRIDGE", line)
+                        }
+                    }
+                }
+            }
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Go agy_ide_bridge launch notice: ${e.message}")
+            appendServerLog("${nowLogTimestamp()} [Bridge Notice] Falling back to Kotlin bridge (${e.message})")
+            false
         }
     }
 
     suspend fun startServer(context: Context, forceRestart: Boolean = false): Result<Unit> = withContext(Dispatchers.IO) {
         val appCtx = context.applicationContext
         cachedAppContext = appCtx
+        AuthPreferences.getInstance(appCtx)
+        AgyBridgeService.instance.init(appCtx)
 
         hubLifecycleMutex.withLock {
-            if (!forceRestart && _status.value is LocalServerStatus.Running && isAgyHubReachable() && JarvisIdeBridgeServer.instance.isActive()) {
+            val port = getBridgePort(appCtx)
+            if (!forceRestart && _status.value is LocalServerStatus.Running && isAgyHubReachable() &&
+                (isGoBridgeHealthy(port) || JarvisIdeBridgeServer.instance.isActive())
+            ) {
                 return@withLock Result.success(Unit)
             }
 
@@ -1594,7 +1922,6 @@ object LocalServerManager {
             lastHubVerifiedLine = ""
             IndiaTimeUtils.enforceProcessIndiaTimeZone()
 
-            val port = getBridgePort(appCtx)
             val hubPort = getHubPort(appCtx)
             val homeDirFile = LocalEnvironmentManager.getHomeDir(appCtx).apply { mkdirs() }
             val projectsDir = File(homeDirFile, "projects").apply { mkdirs() }.absolutePath
@@ -1603,13 +1930,22 @@ object LocalServerManager {
             val logFile = File(logsDir, "jarvis-ide-bridge_$fileStamp.log")
             activeLogFile = logFile
 
-            cleanupLegacyExternalBridgeBinaries(appCtx)
+            val bridgeFile = ensureBridgeBinary(appCtx)
+            runCatching {
+                LocalEnvironmentManager.ensureGlibcEnvironment(appCtx)
+                LocalEnvironmentManager.ensureClaudeWrapper(appCtx)
+                TermuxRelocation.ensurePackageHooks(appCtx)
+                LocalEnvironmentManager.ensureTermuxApiDispatcher(appCtx)
+            }
 
             val agyBin = resolveAgyBinary(appCtx)
             val agyBinDisplay = agyBin?.absolutePath ?: File(homeDirFile, ".local/bin/agy").absolutePath
             val secToken = resolveOrGenerateSecurityToken(appCtx)
             val framedHeader = buildFramedHeader(secToken)
-            com.jarvisai.assistant.agent.core.AgyOkHttpClient.setActiveFramedHeader(framedHeader)
+            AgyOkHttpClient.setActiveFramedHeader(framedHeader)
+            AuthPreferences.currentSecurityToken = secToken
+            AuthPreferences.currentBridgeHttpUrl = "http://127.0.0.1:$port"
+            AuthPreferences.currentHubUrl = "http://127.0.0.1:$hubPort"
             val localTimeStr = IndiaTimeUtils.nowBannerTimestamp()
 
             synchronized(logLock) {
@@ -1623,6 +1959,7 @@ object LocalServerManager {
             appendServerLog("  • Projects Dir:     $projectsDir")
             appendServerLog("  • Target Hub Port:  $hubPort")
             appendServerLog("  • AGY Binary:       $agyBinDisplay")
+            appendServerLog("  • Bridge Engine:    ${if (bridgeFile != null) bridgeFile.absolutePath else "Jarvis Kotlin Fallback"}")
             appendServerLog("  • Security Token:   ${secToken.take(3)}*********")
             appendServerLog("  • Framed Header:    x-ag${secToken.take(3)}*********_9qx")
             appendServerLog("  • India Time (IST): $localTimeStr")
@@ -1630,15 +1967,40 @@ object LocalServerManager {
             appendServerLog("============================================================")
             appendServerLog("")
 
-            // Start native pure-Kotlin Jarvis AI Bridge on port 2234 & Embedded MCP Server on ports 2236/2237
-            JarvisIdeBridgeServer.instance.start(appCtx, port)
+            // Start Embedded MCP Server on ports 2236/2237
             com.jarvisai.assistant.mcp.server.AndroidLocalBridgeServer.instance.start(appCtx)
-            appendServerLog(" 🚀 Agentra IDE Server running at http://127.0.0.1:$port")
-            appendServerLog("")
-            appendServerLog(" ⚡ Auto-starting isolated Antigravity Hub on port $hubPort...")
+            com.jarvisai.assistant.adb.DeviceAccess.init(appCtx)
+            com.jarvisai.assistant.adb.DeviceAccess.ensureTerminalCommands(appCtx)
+            ChrootManager.init(appCtx)
 
-            // Launch AGY Hub Daemon & Read-First In-Place Security Patcher
+            if (ChrootManager.isActive(appCtx)) {
+                return@withLock startChrootServerLocked(appCtx, forceRestart, secToken)
+            }
+
+            // Launch AGY Hub Daemon & Read-First In-Place Security Patcher before bridge supervisor attaches
             ensureAgyHubDaemonRunningLocked(appCtx, agyBin)
+
+            var goBridgeReady = false
+            if (bridgeFile != null && (isGoBridgeHealthy(port) || launchGoIdeBridgeLocked(appCtx, bridgeFile, port, hubPort, secToken, agyBin))) {
+                repeat(14) {
+                    if (isGoBridgeHealthy(port)) {
+                        goBridgeReady = true
+                        return@repeat
+                    }
+                    delay(250)
+                }
+            }
+
+            if (goBridgeReady) {
+                JarvisIdeBridgeServer.instance.stop()
+                AgyBridgeService.instance.connectWebSocket()
+                appendServerLog(" 🚀 Agentra Go IDE Bridge running at http://127.0.0.1:$port")
+            } else {
+                JarvisIdeBridgeServer.instance.start(appCtx, port)
+                appendServerLog(" 🚀 Agentra IDE Server (Kotlin fallback) running at http://127.0.0.1:$port")
+            }
+            appendServerLog("")
+            appendServerLog(" ⚡ Monitoring isolated Antigravity Hub on port $hubPort...")
 
             // Wait up to 4.5s for AGY Hub to come online on port 2235 before starting periodic monitor
             repeat(9) {
@@ -1655,7 +2017,7 @@ object LocalServerManager {
                         appendServerLog(" [✓] AGY Hub is online and listening on http://127.0.0.1:$hubPort")
                         logHubStateTransition("online")
                         appendServerLog("${nowLogTimestamp()} [Hub Monitor] ✅ AGY Hub detected ONLINE on http://127.0.0.1:$hubPort (CSRF token present: ${currentCsrfToken.isNotBlank()})")
-                        val langUrl = com.jarvisai.assistant.data.remote.JarvisHubConfig.getLanguageServiceUrl(appCtx)
+                        val langUrl = JarvisHubConfig.getLanguageServiceUrl(appCtx)
                         serverScope.launch {
                             com.jarvisai.assistant.data.remote.AntigravityApiService().preWarmLocalHubCatalog(langUrl)
                         }
@@ -1681,23 +2043,40 @@ object LocalServerManager {
         _status.value = LocalServerStatus.Stopping
         healthCheckJob?.cancel()
         hubMonitorJob?.cancel()
-        runCatching {
-            agyHubProcess?.destroyForcibly()
+        chrootLogJob?.cancel()
+        runCatching { chrootLogProcess?.destroyForcibly() }
+        chrootLogProcess = null
+        if (chrootBridgeMode) {
+            val ctx = chrootContext ?: cachedAppContext
+            if (ctx != null) {
+                val bridgePort = getBridgePort(ctx)
+                kotlinx.coroutines.runBlocking {
+                    kotlinx.coroutines.withTimeoutOrNull(4_500L) {
+                        requestBridgeShutdown(bridgePort)
+                        delay(250)
+                        ChrootManager.stopBridge(ctx)
+                    }
+                }
+            }
+            chrootBridgeMode = false
         }
+        runCatching { agyBridgeProcess?.destroyForcibly() }
+        agyBridgeProcess = null
+        runCatching { agyHubProcess?.destroyForcibly() }
         agyHubProcess = null
         cachedAppContext?.let { ctx ->
             val hubPort = getHubPort(ctx)
+            val bridgePort = getBridgePort(ctx)
             runCatching {
-                ProcessBuilder("/system/bin/sh", "-c", "pkill -f 'hub-port=$hubPort' 2>/dev/null || true")
+                ProcessBuilder("/system/bin/sh", "-c", "pkill -f 'hub-port=$hubPort' 2>/dev/null || true; pkill -f 'agy_ide_bridge.*-p $bridgePort' 2>/dev/null || true")
                     .redirectErrorStream(true)
                     .start()
                     .waitFor()
             }
         }
-        runCatching {
-            JarvisIdeBridgeServer.instance.stop()
-        }
-        com.jarvisai.assistant.agent.core.AgyOkHttpClient.clearCsrfCache()
+        runCatching { JarvisIdeBridgeServer.instance.stop() }
+        runCatching { AgyBridgeService.instance.notifyLocalStopped() }
+        AgyOkHttpClient.clearCsrfCache()
         com.jarvisai.assistant.data.remote.AntigravityApiService.invalidateHubInspectionCache()
         lastHubVerifiedLine = ""
         logHubStateTransition("stopped")
@@ -1782,10 +2161,12 @@ object LocalServerManager {
     }
 
     private suspend fun waitForHealthOk(context: Context, timeoutSeconds: Int): Boolean {
+        val port = getBridgePort(context)
         val healthUrl = "${getBridgeUrl(context)}/health"
         val request = Request.Builder().url(healthUrl).build()
 
         repeat(timeoutSeconds * 2) {
+            if (isGoBridgeHealthy(port)) return true
             try {
                 httpClient.newCall(request).execute().use { resp ->
                     if (resp.isSuccessful) return true
@@ -1799,22 +2180,42 @@ object LocalServerManager {
     private fun startHealthWatchdog(context: Context) {
         healthCheckJob?.cancel()
         healthCheckJob = serverScope.launch {
-            val request = Request.Builder().url("${getBridgeUrl(context)}/health").build()
+            val port = getBridgePort(context)
+            val fallbackReq = Request.Builder().url("${getBridgeUrl(context)}/health").build()
             while (isActive) {
                 delay(15000)
                 if (_status.value is LocalServerStatus.Stopping || _status.value is LocalServerStatus.Stopped) {
                     break
                 }
+                if (isGoBridgeHealthy(port)) continue
                 try {
-                    httpClient.newCall(request).execute().use { resp ->
+                    httpClient.newCall(fallbackReq).execute().use { resp ->
                         if (!resp.isSuccessful && _status.value is LocalServerStatus.Running) {
                             Log.w(TAG, "Health check returned HTTP ${resp.code}")
                         }
                     }
                 } catch (e: Exception) {
                     if (_status.value is LocalServerStatus.Running) {
-                        Log.w(TAG, "Health watchdog reconnecting bridge: ${e.message}")
-                        JarvisIdeBridgeServer.instance.start(context.applicationContext, getBridgePort(context))
+                        if (chrootBridgeMode) {
+                            Log.w(TAG, "Health watchdog: chroot bridge offline, attempting reconnect")
+                            val secToken = resolveOrGenerateSecurityToken(context.applicationContext)
+                            startChrootServerLocked(context.applicationContext, forceRestart = true, secToken = secToken)
+                        } else {
+                            Log.w(TAG, "Health watchdog reconnecting bridge: ${e.message}")
+                            val bridgeFile = ensureBridgeBinary(context.applicationContext)
+                            if (bridgeFile != null) {
+                                launchGoIdeBridgeLocked(
+                                    context.applicationContext,
+                                    bridgeFile,
+                                    port,
+                                    getHubPort(context),
+                                    resolveOrGenerateSecurityToken(context.applicationContext),
+                                    resolveAgyBinary(context.applicationContext)
+                                )
+                            } else {
+                                JarvisIdeBridgeServer.instance.start(context.applicationContext, port)
+                            }
+                        }
                     }
                 }
             }

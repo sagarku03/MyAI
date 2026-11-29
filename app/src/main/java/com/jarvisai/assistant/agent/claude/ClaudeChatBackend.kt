@@ -51,6 +51,8 @@ class ClaudeChatBackend(
     val loginState: StateFlow<ClaudeLoginState> = ClaudeAccountManager.loginState
     val settings: StateFlow<ClaudeConfigManager.ClaudeSettingsState> = ClaudeConfigManager.settings
     val rateLimits: StateFlow<ClaudeRateLimits> = ClaudeQuotaGroups.rateLimits
+    val prefs = ClaudePreferences(context)
+    val bridgeClient = ClaudeBridgeClient()
 
     private val _lastUsageInfo = MutableStateFlow(ClaudeUsageInfo())
     val lastUsageInfo: StateFlow<ClaudeUsageInfo> = _lastUsageInfo.asStateFlow()
@@ -59,6 +61,8 @@ class ClaudeChatBackend(
     val subagentRuns: StateFlow<List<ClaudeSubagentRun>> = _subagentRuns.asStateFlow()
 
     init {
+        com.jarvisai.assistant.data.context.GlobalContext.init(context)
+        com.jarvisai.assistant.data.remote.PromptExpansion.init(context)
         store.ensureActiveConversation(defaultModel = ClaudeConfigManager.settings.value.selectedModel)
         scope.launch {
             ClaudeConfigManager.loadSettings(context)
@@ -67,11 +71,12 @@ class ClaudeChatBackend(
     }
 
     override fun startNewChat() {
-        store.createNewConversation(
+        val conv = store.createNewConversation(
             title = "Claude Code Session ${conversations.value.size + 1}",
             workingDirectory = LocalEnvironmentManager.getHomeDir(context).absolutePath,
             modelId = ClaudeConfigManager.settings.value.selectedModel
         )
+        com.jarvisai.assistant.data.context.GlobalContext.restart(conv.id)
     }
 
     override fun selectConversation(id: String) {
@@ -81,10 +86,18 @@ class ClaudeChatBackend(
     override fun sendMessage(content: String) {
         if (content.isBlank()) return
         val conv = store.ensureActiveConversation(defaultModel = ClaudeConfigManager.settings.value.selectedModel)
+        val hasEarlier = store.messages.value.any { it.conversationId == conv.id }
+        val displayContent = com.jarvisai.assistant.data.remote.PromptExpansion.collapse(content)
+        val expanded = com.jarvisai.assistant.data.remote.PromptExpansion.expand(content, context)
+        val (outboundPrompt, ctxFingerprint) = com.jarvisai.assistant.data.context.GlobalContext.wrap(
+            chatId = conv.id,
+            hasEarlierMessages = hasEarlier,
+            text = expanded
+        )
         val userMsg = ChatMessage(
             conversationId = conv.id,
             role = "user",
-            content = content
+            content = displayContent
         )
         store.appendMessage(userMsg)
         store.setError(null)
@@ -93,13 +106,17 @@ class ClaudeChatBackend(
         val assistantMsgId = UUID.randomUUID().toString()
         val cfg = ClaudeConfigManager.settings.value
         val workDir = conv.workingDirectory.ifBlank { LocalEnvironmentManager.getHomeDir(context).absolutePath }
-        val escapedPrompt = content.replace("'", "'\\''")
+        val escapedPrompt = outboundPrompt.replace("'", "'\\''")
         val skipPermsFlag = if (cfg.autoApproveBashInSession) "--dangerously-skip-permissions" else ""
 
         activeStreamingJob?.cancel()
         activeStreamingJob = scope.launch {
+            if (ctxFingerprint != null) {
+                com.jarvisai.assistant.data.context.GlobalContext.markSent(conv.id, ctxFingerprint)
+            }
             val startTime = System.currentTimeMillis()
             val rawFallback = StringBuilder()
+            var cancelled = false
             try {
                 val cmd = "cd '$workDir' && claude -p '$escapedPrompt' --model ${cfg.selectedModel} --output-format stream-json $skipPermsFlag 2>&1 || claude -p '$escapedPrompt' 2>&1"
                 val execResult = LocalTerminalBridge.instance.executeStreamingCommand(
@@ -224,10 +241,16 @@ class ClaudeChatBackend(
                 } else if (currentMsg != null) {
                     store.updateMessage(conv.id, assistantMsgId) { it.copy(isStreaming = false) }
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                cancelled = true
+                throw ce
             } catch (e: Exception) {
                 store.setError("Claude execution error: ${e.localizedMessage ?: "Unknown failure"}")
             } finally {
                 store.setStreaming(false)
+                if (!cancelled) {
+                    com.jarvisai.assistant.agent.ChatCompletionMonitor.notifyTurnCompleted(conv)
+                }
             }
         }
     }
@@ -242,6 +265,7 @@ class ClaudeChatBackend(
     }
 
     override fun deleteConversation(id: String) {
+        com.jarvisai.assistant.data.context.GlobalContext.forget(id)
         store.deleteConversation(id)
     }
 

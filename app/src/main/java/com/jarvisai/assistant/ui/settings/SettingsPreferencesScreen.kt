@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.GroupWork
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.NewReleases
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.RecordVoiceOver
@@ -145,17 +146,25 @@ enum class SettingsSection(val title: String, val subtitle: String) {
     CHROOT("Rooted Chroot", "Manage isolated Linux containers under /data/local/agentra"),
     GITHUB("GitHub & Git Clone", "Sign in to gh CLI, git identity & clone repositories"),
     STEM_RENDERING("STEM & Diagrams", "Chemistry, SMILES molecules & function plots"),
-    ADB_CONNECT("ADB Connect", "Wireless ADB debugging & mDNS pairing"),
+    ADB_CONNECT("ADB Connect", "Wireless ADB debugging, Shizuku & Root access"),
     ANDROID_AUTOMATION("Android Automation", "Accessibility UI tree & gesture automation"),
+    ANDROID_DEV("Android Development", "On-device Kotlin, Flutter & React Native builds"),
     REA("REA · Reverse Engineering", "APK, Flutter & native binary analysis tools"),
     REA_GROUPS("REA Tool Groups", "Configure exposed REA tool groups"),
     DATA_PROTECTION("Data Loss Protection", "Granular cache cleanup & storage guard"),
     CHANGELOG("What's New", "Complete build history and release notes"),
-    ABOUT("About & Info", "Version, device environment & bridge ports");
+    ABOUT("About & Info", "Version, device environment & bridge ports"),
+    CLAUDE("Claude Code", "Anthropic account, custom providers, MCP, plugins & CLAUDE.md"),
+    CODEX("OpenAI Codex", "Codex CLI server, reasoning effort, sandbox & MCP servers"),
+    OPENCODE("OpenCode", "Multi-provider bridge, custom endpoints, agent mode & MCP"),
+    AGENT_MEMORY("Agent Memory & History", "Cross-agent ~/.antigem/memory & searchable chat history"),
+    AGENT_HISTORY("Saved Agent History", "Indexed user & assistant chat logs shared across agents");
 
     val parent: SettingsSection
         get() = when (this) {
             AGY_CLI, AGY_CLOUD, MCP, SKILLS_PLUGINS, COMMANDS -> ANTIGRAVITY
+            CLAUDE, CODEX, OPENCODE, AGENT_MEMORY -> AGENTS
+            AGENT_HISTORY -> AGENT_MEMORY
             TERMINAL_INSTALLER -> TERMINAL
             REA_GROUPS -> REA
             CHANGELOG -> ABOUT
@@ -230,7 +239,10 @@ fun SettingsPreferencesScreen(
             return
         }
         SettingsSection.X11_DESKTOP -> {
-            X11DesktopScreen(onBack = { currentSection = SettingsSection.MAIN })
+            X11DesktopScreen(
+                onBack = { currentSection = SettingsSection.MAIN },
+                onOpenAdbConnect = { currentSection = SettingsSection.ADB_CONNECT }
+            )
             return
         }
         SettingsSection.ADB_CONNECT -> {
@@ -238,13 +250,26 @@ fun SettingsPreferencesScreen(
             return
         }
         SettingsSection.ANDROID_AUTOMATION -> {
-            AndroidAutomationScreen(onBack = { currentSection = SettingsSection.MAIN })
+            AndroidAutomationScreen(
+                onBack = { currentSection = SettingsSection.MAIN },
+                onOpenAdbConnect = { currentSection = SettingsSection.ADB_CONNECT }
+            )
+            return
+        }
+        SettingsSection.ANDROID_DEV -> {
+            AndroidDevScreen(
+                onBack = { currentSection = SettingsSection.MAIN },
+                onOpenAdbConnect = { currentSection = SettingsSection.ADB_CONNECT },
+                onOpenPlugins = { currentSection = SettingsSection.SKILLS_PLUGINS }
+            )
             return
         }
         SettingsSection.REA -> {
             ReaScreen(
                 onBack = { currentSection = SettingsSection.MAIN },
-                onOpenGroups = { currentSection = SettingsSection.REA_GROUPS }
+                onOpenGroups = { currentSection = SettingsSection.REA_GROUPS },
+                onOpenAdbConnect = { currentSection = SettingsSection.ADB_CONNECT },
+                onOpenPlugins = { currentSection = SettingsSection.SKILLS_PLUGINS }
             )
             return
         }
@@ -474,11 +499,14 @@ fun SettingsPreferencesScreen(
                     )
                     SettingsSection.GITHUB -> GitHubScreen()
                     SettingsSection.STEM_RENDERING -> StemRenderingScreen()
-                    SettingsSection.CHROOT -> ChrootScreen()
+                    SettingsSection.CHROOT -> ChrootScreen(
+                        onOpenInstaller = { currentSection = SettingsSection.TERMINAL_INSTALLER }
+                    )
                     SettingsSection.AGENTS -> AgentsHubSubScreen(
                         settings = settings,
                         onOpenApiVault = onOpenApiVault,
-                        onOpenLocalTools = { showLocalToolsPopup = true }
+                        onOpenLocalTools = { showLocalToolsPopup = true },
+                        onNavigate = { sec -> currentSection = sec }
                     )
                     SettingsSection.TERMINAL -> TerminalSettingsSubScreen(
                         onOpenInstaller = { currentSection = SettingsSection.TERMINAL_INSTALLER }
@@ -496,6 +524,13 @@ fun SettingsPreferencesScreen(
                         onUpdateExecutionMode = onUpdateAntigravityExecutionMode,
                         onOpenApiVault = onOpenApiVault
                     )
+                    SettingsSection.CLAUDE -> com.jarvisai.assistant.ui.claude.ClaudeSettingsScreen()
+                    SettingsSection.CODEX -> com.jarvisai.assistant.ui.codex.CodexSettingsScreen()
+                    SettingsSection.OPENCODE -> com.jarvisai.assistant.ui.opencode.OpenCodeSettingsScreen()
+                    SettingsSection.AGENT_MEMORY -> AgentMemoryScreen(
+                        onOpenHistory = { currentSection = SettingsSection.AGENT_HISTORY }
+                    )
+                    SettingsSection.AGENT_HISTORY -> AgentHistoryScreen()
                     SettingsSection.ABOUT -> AboutInfoSubScreen(
                         onOpenChangelog = { currentSection = SettingsSection.CHANGELOG },
                         onOpenOnboarding = onOpenOnboarding
@@ -676,7 +711,11 @@ private fun MainSettingsMenu(
                     Icons.Outlined.RecordVoiceOver,
                     AgySettingsColors.AccentTeal,
                     settings.assistantName
-                )
+                ),
+                row(SettingsSection.CLAUDE, Icons.Outlined.SmartToy, AgySettingsColors.Terracotta),
+                row(SettingsSection.CODEX, Icons.Outlined.Code, AgySettingsColors.QuotaGreen),
+                row(SettingsSection.OPENCODE, Icons.Outlined.Dns, AgySettingsColors.AccentIndigo),
+                row(SettingsSection.AGENT_MEMORY, Icons.Outlined.Memory, AgySettingsColors.GeminiBlue)
             ),
             listOf(
                 row(SettingsSection.WEBVIEW_EXTENSIONS, Icons.Outlined.Extension, AgySettingsColors.GeminiPurple),
@@ -697,6 +736,7 @@ private fun MainSettingsMenu(
                 row(SettingsSection.X11_DESKTOP, Icons.Outlined.DesktopWindows, AgySettingsColors.AccentIndigo),
                 row(SettingsSection.ADB_CONNECT, Icons.Outlined.WifiTethering, AgySettingsColors.Info),
                 row(SettingsSection.ANDROID_AUTOMATION, Icons.Outlined.AccessibilityNew, AgySettingsColors.QuotaGreen),
+                row(SettingsSection.ANDROID_DEV, Icons.Outlined.Android, AgySettingsColors.QuotaGreen),
                 row(SettingsSection.REA, Icons.Outlined.BugReport, AgySettingsColors.AccentPink)
             ),
             listOf(
@@ -950,7 +990,8 @@ private fun ServersConnectivitySubScreen(
 private fun AgentsHubSubScreen(
     settings: UserSettings,
     onOpenApiVault: () -> Unit,
-    onOpenLocalTools: () -> Unit
+    onOpenLocalTools: () -> Unit,
+    onNavigate: (SettingsSection) -> Unit = {}
 ) {
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -976,6 +1017,18 @@ private fun AgentsHubSubScreen(
                 }
             }
         }
+
+        SettingsRowList(
+            groups = listOf(
+                listOf(
+                    SettingsRowItem(Icons.Outlined.SmartToy, AgySettingsColors.Terracotta, SettingsSection.CLAUDE.title, "CLI & Providers") { onNavigate(SettingsSection.CLAUDE) },
+                    SettingsRowItem(Icons.Outlined.Code, AgySettingsColors.QuotaGreen, SettingsSection.CODEX.title, "App-Server") { onNavigate(SettingsSection.CODEX) },
+                    SettingsRowItem(Icons.Outlined.Dns, AgySettingsColors.AccentIndigo, SettingsSection.OPENCODE.title, "Providers & MCP") { onNavigate(SettingsSection.OPENCODE) }
+                )
+            )
+        )
+        AgentMemoryEntryRow(onClick = { onNavigate(SettingsSection.AGENT_MEMORY) })
+        GlobalContextEntryRow(onClick = { onNavigate(SettingsSection.GLOBAL_CONTEXT) })
     }
 }
 
@@ -1716,6 +1769,8 @@ private fun AgyCloudSubScreen(
                 }
             }
         }
+
+        com.jarvisai.assistant.ui.cloud.AgyCloudSettingsCard()
     }
 }
 

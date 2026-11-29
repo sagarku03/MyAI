@@ -33,6 +33,7 @@ class OpenCodeChatBackend(
 
     val auth = OpenCodeAuth(context)
     val bridgeClient = OpenCodeBridgeClient()
+    val prefs = OpenCodePreferences(context)
 
     override val kind: AgentKind = AgentKind.OPENCODE
     override val conversations: StateFlow<List<Conversation>> = store.conversations
@@ -44,17 +45,22 @@ class OpenCodeChatBackend(
     override val pendingApproval: StateFlow<AgentApprovalRequest?> = store.pendingApproval
 
     init {
+        com.jarvisai.assistant.data.context.GlobalContext.init(context)
+        com.jarvisai.assistant.data.remote.PromptExpansion.init(context)
         val activeProvider = auth.getActiveProvider()
-        store.ensureActiveConversation(defaultModel = "${activeProvider.providerId}/${activeProvider.selectedModel}")
+        val defaultModel = prefs.model.value.ifBlank { "${activeProvider.providerId}/${activeProvider.selectedModel}" }
+        store.ensureActiveConversation(defaultModel = defaultModel)
     }
 
     override fun startNewChat() {
         val activeProvider = auth.getActiveProvider()
-        store.createNewConversation(
+        val defaultModel = prefs.model.value.ifBlank { "${activeProvider.providerId}/${activeProvider.selectedModel}" }
+        val conv = store.createNewConversation(
             title = "OpenCode Session ${conversations.value.size + 1}",
             workingDirectory = LocalEnvironmentManager.getHomeDir(context).absolutePath,
-            modelId = "${activeProvider.providerId}/${activeProvider.selectedModel}"
+            modelId = defaultModel
         )
+        com.jarvisai.assistant.data.context.GlobalContext.restart(conv.id)
     }
 
     override fun selectConversation(id: String) {
@@ -64,15 +70,23 @@ class OpenCodeChatBackend(
     override fun sendMessage(content: String) {
         if (content.isBlank()) return
         val activeProvider = auth.getActiveProvider()
-        val modelSpec = "${activeProvider.providerId}/${activeProvider.selectedModel}"
+        val modelSpec = prefs.model.value.ifBlank { "${activeProvider.providerId}/${activeProvider.selectedModel}" }
         val conv = store.ensureActiveConversation(defaultModel = modelSpec)
         val workDir = conv.workingDirectory.ifBlank { LocalEnvironmentManager.getHomeDir(context).absolutePath }
+        val hasEarlier = store.messages.value.any { it.conversationId == conv.id }
+        val displayContent = com.jarvisai.assistant.data.remote.PromptExpansion.collapse(content)
+        val expanded = com.jarvisai.assistant.data.remote.PromptExpansion.expand(content, context)
+        val (outboundPrompt, ctxFingerprint) = com.jarvisai.assistant.data.context.GlobalContext.wrap(
+            chatId = conv.id,
+            hasEarlierMessages = hasEarlier,
+            text = expanded
+        )
 
         store.appendMessage(
             ChatMessage(
                 conversationId = conv.id,
                 role = "user",
-                content = content
+                content = displayContent
             )
         )
         store.setError(null)
@@ -82,8 +96,12 @@ class OpenCodeChatBackend(
 
         activeJob?.cancel()
         activeJob = scope.launch {
+            if (ctxFingerprint != null) {
+                com.jarvisai.assistant.data.context.GlobalContext.markSent(conv.id, ctxFingerprint)
+            }
+            var cancelled = false
             try {
-                val cleanPrompt = content.replace("'", "'\\''")
+                val cleanPrompt = outboundPrompt.replace("'", "'\\''")
                 val cmd = "cd '$workDir' && opencode run --model '$modelSpec' '$cleanPrompt' 2>&1"
                 LocalTerminalBridge.instance.executeStreamingCommand(
                     command = cmd,
@@ -100,10 +118,16 @@ class OpenCodeChatBackend(
                 }
 
                 store.updateMessage(conv.id, assistantMsgId) { it.copy(isStreaming = false) }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                cancelled = true
+                throw ce
             } catch (e: Exception) {
                 store.setError("OpenCode execution failed: ${e.localizedMessage ?: "Unknown error"}")
             } finally {
                 store.setStreaming(false)
+                if (!cancelled) {
+                    com.jarvisai.assistant.agent.ChatCompletionMonitor.notifyTurnCompleted(conv)
+                }
             }
         }
     }
@@ -118,6 +142,7 @@ class OpenCodeChatBackend(
     }
 
     override fun deleteConversation(id: String) {
+        com.jarvisai.assistant.data.context.GlobalContext.forget(id)
         store.deleteConversation(id)
     }
 

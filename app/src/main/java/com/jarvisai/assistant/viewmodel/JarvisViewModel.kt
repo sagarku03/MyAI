@@ -2000,7 +2000,7 @@ class JarvisViewModel(
             }
             val displayUserMessage = com.jarvisai.assistant.model.ChatAttachmentCodec.encodeMessage(
                 attachments = persistedAttachments,
-                userPrompt = cleanPrompt
+                userPrompt = com.jarvisai.assistant.data.remote.PromptExpansion.collapse(cleanPrompt)
             ).ifBlank { "Attached media/files" }
 
             var sessionId = existingViewingId
@@ -2057,9 +2057,12 @@ class JarvisViewModel(
                 )
             )
 
-            val effectivePrompt = cleanPrompt.ifBlank {
-                "Please analyze the attached file(s)/media and respond helpfully."
-            }
+            val effectivePrompt = com.jarvisai.assistant.data.remote.PromptExpansion.expand(
+                cleanPrompt.ifBlank {
+                    "Please analyze the attached file(s)/media and respond helpfully."
+                },
+                appContext
+            )
 
             ConversationContextManager.recordUserUtterance(effectivePrompt)
             proactiveCompanionEngine.updateMoodFromUserUtterance(effectivePrompt, settings.personalityMode)
@@ -2366,19 +2369,27 @@ class JarvisViewModel(
                             append(cognitiveBundle.unifiedPromptBlock)
                         }
                     }
-                    val baseUserPrompt = cognitiveBundle.resolvedUtterance.ifBlank { effectivePrompt }
+                    val baseUserPrompt = if (effectivePrompt != cleanPrompt) effectivePrompt else cognitiveBundle.resolvedUtterance.ifBlank { effectivePrompt }
                     val mentionEnrichedPrompt = com.jarvisai.assistant.antigravity.AntigravityWorkspaceEngine.resolveMentionsIntoPrompt(
                         context = appContext,
                         rawPrompt = baseUserPrompt,
                         workspacePath = activeWorkspacePath,
                         sessions = chatSessions.value
                     )
+                    val (wrappedPrompt, ctxFp) = com.jarvisai.assistant.data.context.GlobalContext.wrap(
+                        chatId = "session_$sessionId",
+                        hasEarlierMessages = !isFirstTurnForSession,
+                        text = mentionEnrichedPrompt
+                    )
+                    if (ctxFp != null) {
+                        com.jarvisai.assistant.data.context.GlobalContext.markSent("session_$sessionId", ctxFp)
+                    }
 
                     antigravityApiService.streamGenerateContent(
                         token = freshToken,
                         projectId = freshProjectId,
                         modelId = settings.textModel,
-                        userPrompt = mentionEnrichedPrompt,
+                        userPrompt = wrappedPrompt,
                         conversationHistory = history,
                         systemInstruction = systemDirective,
                         sessionId = sessionId.toString(),

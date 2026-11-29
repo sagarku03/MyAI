@@ -65,6 +65,8 @@ class AgyChatBackend(
     override val pendingApproval: StateFlow<AgentApprovalRequest?> = store.pendingApproval
 
     init {
+        com.jarvisai.assistant.data.context.GlobalContext.init(context)
+        com.jarvisai.assistant.data.remote.PromptExpansion.init(context)
         store.ensureActiveConversation(defaultModel = "gemini-3.8-flash")
     }
 
@@ -72,11 +74,12 @@ class AgyChatBackend(
         store.currentConversation.value?.id?.let { oldId ->
             antigravityApi.resetCascadeSession(oldId)
         }
-        store.createNewConversation(
+        val conv = store.createNewConversation(
             title = "Agy Cascade ${conversations.value.size + 1}",
             workingDirectory = LocalEnvironmentManager.getHomeDir(context).absolutePath,
             modelId = ""
         )
+        com.jarvisai.assistant.data.context.GlobalContext.restart(conv.id)
     }
 
     override fun selectConversation(id: String) {
@@ -125,6 +128,14 @@ class AgyChatBackend(
     override fun sendMessage(content: String) {
         if (content.isBlank()) return
         val conv = store.ensureActiveConversation(defaultModel = "")
+        val hasEarlier = store.messages.value.any { it.conversationId == conv.id }
+        val displayContent = com.jarvisai.assistant.data.remote.PromptExpansion.collapse(content)
+        val expanded = com.jarvisai.assistant.data.remote.PromptExpansion.expand(content, context)
+        val (outboundPrompt, ctxFingerprint) = com.jarvisai.assistant.data.context.GlobalContext.wrap(
+            chatId = conv.id,
+            hasEarlierMessages = hasEarlier,
+            text = expanded
+        )
         val historySnapshot = store.messages.value
             .filter { it.conversationId == conv.id && (it.role == "user" || it.role == "assistant" || it.role == "model") && it.content.isNotBlank() }
             .map {
@@ -141,7 +152,7 @@ class AgyChatBackend(
             ChatMessage(
                 conversationId = conv.id,
                 role = "user",
-                content = content
+                content = displayContent
             )
         )
         store.setError(null)
@@ -153,7 +164,11 @@ class AgyChatBackend(
 
         activeJob?.cancel()
         activeJob = scope.launch {
+            if (ctxFingerprint != null) {
+                com.jarvisai.assistant.data.context.GlobalContext.markSent(conv.id, ctxFingerprint)
+            }
             val startTime = System.currentTimeMillis()
+            var cancelled = false
             try {
                 val currentSettings = runCatching { userPrefsRepo.getCurrentSettings() }.getOrNull()
                 val execMode = currentSettings?.antigravityExecutionMode ?: AntigravityExecutionMode.HYBRID_BOTH
@@ -171,7 +186,7 @@ class AgyChatBackend(
                     token = freshToken,
                     projectId = freshProjectId,
                     modelId = selectedModel,
-                    userPrompt = content,
+                    userPrompt = outboundPrompt,
                     history = historySnapshot,
                     systemInstruction = AntigravityApiService.DEFAULT_SYSTEM_INSTRUCTION,
                     sessionId = conv.id,
@@ -268,6 +283,7 @@ class AgyChatBackend(
 
                 store.updateMessage(conv.id, assistantMsgId) { it.copy(isStreaming = false) }
             } catch (ce: CancellationException) {
+                cancelled = true
                 store.updateMessage(conv.id, assistantMsgId) { it.copy(isStreaming = false) }
                 throw ce
             } catch (e: Exception) {
@@ -275,6 +291,9 @@ class AgyChatBackend(
                 store.updateMessage(conv.id, assistantMsgId) { it.copy(isStreaming = false) }
             } finally {
                 store.setStreaming(false)
+                if (!cancelled) {
+                    com.jarvisai.assistant.agent.ChatCompletionMonitor.notifyTurnCompleted(conv)
+                }
             }
         }
     }
@@ -291,6 +310,7 @@ class AgyChatBackend(
 
     override fun deleteConversation(id: String) {
         antigravityApi.resetCascadeSession(id)
+        com.jarvisai.assistant.data.context.GlobalContext.forget(id)
         store.deleteConversation(id)
     }
 

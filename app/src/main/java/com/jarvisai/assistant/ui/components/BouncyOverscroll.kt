@@ -195,6 +195,10 @@ fun Modifier.bouncyOverscroll(
     effect: BouncyOverscrollEffect = rememberBouncyOverscrollEffect()
 ): Modifier = this.overscroll(effect)
 
+@Composable
+fun Modifier.bouncyVerticalScroll(state: androidx.compose.foundation.ScrollState): Modifier =
+    this.then(androidx.compose.foundation.verticalScroll(Modifier, state)).bouncyOverscroll()
+
 /**
  * Wraps the Compose hierarchy to disable Android's harsh stretch overscroll and provide
  * [LocalOverscrollFactory] with [BouncyOverscrollFactory].

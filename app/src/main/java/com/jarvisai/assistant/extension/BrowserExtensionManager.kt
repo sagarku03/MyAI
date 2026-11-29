@@ -3,19 +3,31 @@ package com.jarvisai.assistant.extension
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.jarvisai.assistant.browser.PluginBridge
+import com.jarvisai.assistant.data.security.UserConfirm
+import com.jarvisai.assistant.mcp.server.AndroidLocalBridgeServer
+import com.jarvisai.assistant.terminal.LocalEnvironmentManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.net.URLEncoder
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 object BrowserExtensionManager {
 
@@ -23,6 +35,10 @@ object BrowserExtensionManager {
     private const val PREFS_NAME = "jarvis_extension_prefs"
     private var appContext: Context? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val extensionMutex = Mutex()
+
+    var lastError by mutableStateOf<String?>(null)
+        private set
 
     private val _extensions = MutableStateFlow<List<BrowserExtension>>(emptyList())
     val extensions: StateFlow<List<BrowserExtension>> = _extensions.asStateFlow()
@@ -120,18 +136,24 @@ object BrowserExtensionManager {
 
     fun loadInstalledExtensions(context: Context) {
         appContext = context.applicationContext ?: context
-        val dir = getExtensionsDir(context)
+        val dirsToScan = listOfNotNull(
+            getExtensionsDir(context),
+            runCatching { File(com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context), "extensions") }.getOrNull()
+        ).filter { it.isDirectory }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         _isQuickSheetGrid.value = prefs.getBoolean("quick_sheet_grid", false)
         val list = mutableListOf<BrowserExtension>()
+        val seenIds = HashSet<String>()
         val actionDefaults = mutableMapOf<String, ExtensionActionUiState>()
 
+        for (dir in dirsToScan) {
         dir.listFiles()?.filter { it.isDirectory }?.forEach { extDir ->
             val manifestFile = File(extDir, "manifest.json")
             if (manifestFile.exists()) {
                 try {
                     val json = JSONObject(manifestFile.readText())
                     val parsed = BrowserExtension.fromManifest(extDir, json)
+                    if (!seenIds.add(parsed.id)) return@forEach
                     val savedEnabled = if (prefs.contains("enabled_${parsed.id}")) {
                         prefs.getBoolean("enabled_${parsed.id}", parsed.isEnabled)
                     } else {
@@ -180,8 +202,10 @@ object BrowserExtensionManager {
                 }
             }
         }
+        }
         _actionUiStates.value = actionDefaults
         _extensions.value = list.sortedBy { it.name.lowercase() }
+        com.jarvisai.assistant.browser.WebDebug.set("plugins", list.any { it.isEnabled })
     }
 
     private fun startWorker(context: Context, ext: BrowserExtension): ExtensionWorkerHost {
@@ -712,5 +736,402 @@ object BrowserExtensionManager {
             }
         }
         return updatedCount
+    }
+
+    suspend fun installFromRepo(
+        repo: String,
+        path: String,
+        folder: String,
+        updateId: String?,
+        asNew: Boolean = false
+    ): BrowserExtension = withContext(Dispatchers.IO) {
+        extensionMutex.withLock {
+            val ctx = appContext ?: error("Extension manager is not initialized")
+            val previous = updateId?.let { id -> _extensions.value.firstOrNull { it.id == id } ?: error("Extension not found") }
+            val result = PluginBridge.repoInstall(repo, path, folder.trim(), updateId, asNew)
+            if (confirmInstall(ctx, result.plugin, previous)) {
+                runCatching { PluginBridge.commit(result.plugin.folderName.ifBlank { folder.trim() }) }
+            } else {
+                runCatching { PluginBridge.restore(result.plugin.folderName.ifBlank { folder.trim() }) }
+                error("${result.plugin.name} was not installed")
+            }
+            loadInstalledExtensions(ctx)
+            lastError = null
+            _extensions.value.firstOrNull { it.id == result.plugin.id } ?: result.plugin
+        }
+    }
+
+    // ------------------------------------------------------------------ Antigem Plugin / Developer Parity
+
+    suspend fun loadExtensions(): List<BrowserExtension> = withContext(Dispatchers.IO) {
+        val ctx = appContext ?: return@withContext _extensions.value
+        runCatching { PluginBridge.list() }.onFailure {
+            Log.d(TAG, "Bridge list unavailable (${it.message}); using local scan")
+        }
+        loadInstalledExtensions(ctx)
+        _extensions.value
+    }
+
+    suspend fun refreshExtensions() = withContext(Dispatchers.IO) {
+        extensionMutex.withLock {
+            val ctx = appContext ?: return@withLock
+            reloadLogsClear()
+            loadInstalledExtensions(ctx)
+            lastError = null
+        }
+    }
+
+    private fun reloadLogsClear() {
+        // Keep worker logs intact across simple refreshes; ensure dead workers are pruned in loadInstalledExtensions
+    }
+
+    private suspend fun approveIfNeeded(ext: BrowserExtension): Boolean {
+        if (!ext.needsApproval) return true
+        val ctx = appContext ?: return false
+        val ok = if (UserConfirm.hasActiveHost()) {
+            UserConfirm.ask(
+                ctx,
+                "Turn on ${ext.name}?",
+                "${ext.name} is in ${File(ext.dirPath).parent.orEmpty()} and has not been approved yet. Allow it to run?",
+                "Turn on"
+            )
+        } else true
+        if (ok) runCatching { PluginBridge.approve(ext.id) }
+        return ok
+    }
+
+    private suspend fun confirmInstall(ctx: Context, installed: BrowserExtension, previous: BrowserExtension?): Boolean {
+        if (!UserConfirm.hasActiveHost()) return true
+        val perms = installed.permissions.joinToString(", ").ifBlank { "nothing extra" }
+        val message = buildString {
+            append("${installed.name} (v${installed.version}) runs with access to: $perms.")
+            if (previous != null) {
+                val added = installed.permissions.filter { it !in previous.permissions }
+                if (added.isNotEmpty()) append("\n\nNew permissions: ${added.joinToString(", ")}")
+            }
+            val sites = installed.contentScripts.flatMap { it.matches }.distinct().take(12)
+            if (sites.isNotEmpty()) append("\n\nRuns on these sites: ${sites.joinToString(", ")}")
+            installed.source?.commit?.takeIf { it.isNotBlank() }?.let {
+                append("\nFrom commit: ${installed.source.repo}@${it.take(12)}")
+            }
+        }
+        val title = if (previous != null && previous.version != installed.version) {
+            "Update ${installed.name} (${previous.version} -> ${installed.version})?"
+        } else {
+            "Install ${installed.name}?"
+        }
+        return UserConfirm.ask(ctx, title, message, "Install")
+    }
+
+    suspend fun setEnabled(id: String, enable: Boolean) = withContext(Dispatchers.IO) {
+        val ext = _extensions.value.firstOrNull { it.id == id } ?: loadExtensions().firstOrNull { it.id == id }
+            ?: error("Extension not found: $id")
+        if (enable && !approveIfNeeded(ext)) {
+            loadExtensions()
+            return@withContext
+        }
+        extensionMutex.withLock {
+            runCatching { PluginBridge.setEnabled(id, enable) }
+            toggleExtension(id, enable)
+        }
+    }
+
+    suspend fun reload(id: String) = withContext(Dispatchers.IO) {
+        val ext = loadExtensions().firstOrNull { it.id == id } ?: error("Extension not found: $id")
+        if (ext.needsApproval && !approveIfNeeded(ext)) return@withContext
+        extensionMutex.withLock {
+            reloadSingleExtension(id)
+        }
+    }
+
+    suspend fun archiveManifest(uri: Uri): JSONObject = withContext(Dispatchers.IO) {
+        val ctx = appContext ?: error("Extension manager is not initialized")
+        runCatching { PluginBridge.inspect(ctx, uri) }.getOrElse {
+            inspectZipManifestLocal(ctx, uri)
+        }
+    }
+
+    suspend fun installArchive(
+        uri: Uri,
+        folderName: String,
+        updateId: String? = null,
+        asNew: Boolean = false
+    ): BrowserExtension = withContext(Dispatchers.IO) {
+        extensionMutex.withLock {
+            val ctx = appContext ?: error("Extension manager is not initialized")
+            val previous = updateId?.let { id -> _extensions.value.firstOrNull { it.id == id } ?: error("Extension not found") }
+            val cleanFolder = folderName.trim().replace(Regex("[^A-Za-z0-9._-]"), "-").take(64).ifBlank { "my-extension" }
+            val bridgeRes = runCatching { PluginBridge.install(ctx, uri, cleanFolder, updateId, asNew) }.getOrNull()
+            if (bridgeRes != null) {
+                if (!confirmInstall(ctx, bridgeRes.plugin, previous)) {
+                    runCatching { PluginBridge.restore(cleanFolder) }
+                    error("${bridgeRes.plugin.name} was not installed")
+                }
+                runCatching { PluginBridge.commit(cleanFolder) }
+                loadInstalledExtensions(ctx)
+                lastError = null
+                return@withLock _extensions.value.firstOrNull { it.id == bridgeRes.plugin.id } ?: bridgeRes.plugin
+            }
+            installZipLocal(ctx, uri, cleanFolder, previous, asNew)
+        }
+    }
+
+    suspend fun installDraft(
+        projectId: String?,
+        zipPath: String?,
+        folderName: String,
+        updateId: String?
+    ): BrowserExtension = withContext(Dispatchers.IO) {
+        extensionMutex.withLock {
+            val ctx = appContext ?: error("Extension manager is not initialized")
+            val previous = updateId?.let { id -> _extensions.value.firstOrNull { it.id == id } ?: error("Extension not found") }
+            val cleanFolder = folderName.trim().replace(Regex("[^A-Za-z0-9._-]"), "-").take(64).ifBlank { "draft-extension" }
+            val bridgeRes = runCatching { PluginBridge.draftInstall(projectId, zipPath, cleanFolder, updateId) }.getOrNull()
+            if (bridgeRes != null) {
+                if (!confirmInstall(ctx, bridgeRes.plugin, previous)) {
+                    runCatching { PluginBridge.restore(cleanFolder) }
+                    error("${bridgeRes.plugin.name} was not installed")
+                }
+                runCatching { PluginBridge.commit(cleanFolder) }
+                loadInstalledExtensions(ctx)
+                lastError = null
+                return@withLock _extensions.value.firstOrNull { it.id == bridgeRes.plugin.id } ?: bridgeRes.plugin
+            }
+            val targetBase = runCatching {
+                File(LocalEnvironmentManager.getHomeDir(ctx), "extensions").apply { mkdirs() }
+            }.getOrElse { getExtensionsDir(ctx) }
+            if (previous != null && previous.dirPath.isNotBlank()) {
+                val oldDir = File(previous.dirPath)
+                if (oldDir.exists()) oldDir.deleteRecursively()
+            }
+            val dest = File(targetBase, cleanFolder)
+            if (dest.exists()) dest.deleteRecursively()
+            dest.mkdirs()
+            if (!projectId.isNullOrBlank()) {
+                val src = File(File(File(LocalEnvironmentManager.getHomeDir(ctx), "extension-projects"), projectId), "src")
+                require(src.isDirectory && File(src, "manifest.json").isFile) { "Draft project not found: $projectId" }
+                src.copyRecursively(dest, overwrite = true)
+            } else if (!zipPath.isNullOrBlank()) {
+                val zf = File(zipPath)
+                require(zf.isFile) { "ZIP not found: $zipPath" }
+                unzipInto(zf.inputStream(), dest)
+            } else {
+                error("Provide projectId or zipPath")
+            }
+            val manifestFile = File(dest, "manifest.json")
+            require(manifestFile.isFile) { "Installed draft is missing manifest.json" }
+            val manifest = JSONObject(manifestFile.readText())
+            if (previous != null) {
+                manifest.put("id", previous.id)
+                manifestFile.writeText(manifest.toString(2))
+            }
+            val parsed = BrowserExtension.fromManifest(dest, manifest)
+            CrxExtensionInstaller.writeMetadataFile(
+                dir = dest,
+                id = parsed.id,
+                sourceType = "draft",
+                updateUrl = "",
+                enabled = true,
+                allowInPrivate = previous?.allowInPrivate ?: false,
+                pinned = previous?.pinned ?: false,
+                allowUserScripts = previous?.allowUserScripts ?: false
+            )
+            loadInstalledExtensions(ctx)
+            lastError = null
+            _extensions.value.firstOrNull { it.id == parsed.id } ?: parsed
+        }
+    }
+
+    suspend fun renameFolder(id: String, folderName: String): BrowserExtension = withContext(Dispatchers.IO) {
+        extensionMutex.withLock {
+            val ctx = appContext ?: error("Extension manager is not initialized")
+            val ext = _extensions.value.firstOrNull { it.id == id } ?: error("Extension not found")
+            val clean = folderName.trim().replace(Regex("[^A-Za-z0-9._-]"), "-").take(64)
+            require(clean.isNotEmpty()) { "Invalid folder name" }
+            val bridgeRenamed = runCatching { PluginBridge.rename(id, clean) }.getOrNull()
+            if (bridgeRenamed == null && ext.dirPath.isNotBlank()) {
+                val src = File(ext.dirPath)
+                val dest = File(src.parentFile ?: getExtensionsDir(ctx), clean)
+                require(!dest.exists()) { "Folder already exists: $clean" }
+                if (!src.renameTo(dest)) {
+                    src.copyRecursively(dest, overwrite = true)
+                    src.deleteRecursively()
+                }
+            }
+            workerHosts.remove(id)?.destroy()
+            loadInstalledExtensions(ctx)
+            lastError = null
+            _extensions.value.first { it.id == id }
+        }
+    }
+
+    suspend fun uninstall(id: String, deleteData: Boolean) = withContext(Dispatchers.IO) {
+        extensionMutex.withLock {
+            val ctx = appContext ?: error("Extension manager is not initialized")
+            _extensions.value.firstOrNull { it.id == id } ?: error("Extension not found")
+            runCatching { PluginBridge.remove(id, deleteData) }
+            removeExtension(id)
+            if (deleteData) {
+                ctx.getSharedPreferences("ext_storage_$id", Context.MODE_PRIVATE).edit().clear().apply()
+                File(ctx.filesDir, "extension_storage/$id").deleteRecursively()
+            }
+            loadInstalledExtensions(ctx)
+        }
+    }
+
+    suspend fun exportZip(id: String): File = withContext(Dispatchers.IO) {
+        val ctx = appContext ?: error("Extension manager is not initialized")
+        val exportDir = File(ctx.cacheDir, "plugin-export/${UUID.randomUUID()}")
+        runCatching { PluginBridge.export(id, exportDir) }.getOrElse {
+            val ext = _extensions.value.firstOrNull { it.id == id } ?: error("Extension not found: $id")
+            val srcDir = File(ext.dirPath)
+            require(srcDir.isDirectory) { "Extension directory not found" }
+            exportDir.mkdirs()
+            val outZip = File(exportDir, "${ext.folderName.ifBlank { ext.id }}.zip")
+            ZipOutputStream(outZip.outputStream()).use { zos ->
+                srcDir.walkTopDown().filter { f -> f.isFile && f.name != BrowserExtension.META_FILE_NAME }.forEach { file ->
+                    val rel = file.relativeTo(srcDir).invariantSeparatorsPath
+                    zos.putNextEntry(ZipEntry(rel))
+                    file.inputStream().use { input -> input.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+            outZip
+        }
+    }
+
+    fun mcpUrl(extensionId: String): String {
+        val port = AndroidLocalBridgeServer.instance.boundPort.takeIf { it > 0 } ?: 8765
+        return "http://127.0.0.1:$port/extension/${URLEncoder.encode(extensionId, "UTF-8")}"
+    }
+
+    suspend fun tools(extensionId: String): JSONArray = withContext(Dispatchers.IO) {
+        val ext = _extensions.value.firstOrNull { it.id == extensionId } ?: error("Extension not found: $extensionId")
+        val manifestFile = File(ext.dirPath, "manifest.json")
+        if (manifestFile.isFile) {
+            val arr = JSONObject(manifestFile.readText()).optJSONArray("mcp_tools")
+            if (arr != null) return@withContext arr
+        }
+        JSONArray().apply {
+            ext.tools.forEach { t ->
+                put(JSONObject().put("name", t).put("description", "[${ext.name}] Execute $t"))
+            }
+        }
+    }
+
+    suspend fun callTool(extensionId: String, name: String, args: JSONObject): JSONObject {
+        val res = executeTool(extensionId, name, args)
+        return res.fold(
+            onSuccess = { text ->
+                JSONObject().put("content", JSONArray().put(JSONObject().put("type", "text").put("text", text)))
+            },
+            onFailure = { err ->
+                JSONObject()
+                    .put("isError", true)
+                    .put("content", JSONArray().put(JSONObject().put("type", "text").put("text", err.message ?: "Tool failed")))
+            }
+        )
+    }
+
+    fun getLogsPayload(extensionId: String?, limit: Int): JSONObject {
+        val entries = JSONArray()
+        if (!extensionId.isNullOrBlank()) {
+            val logs = getWorkerLogs(extensionId).takeLast(limit)
+            logs.forEach { entries.put(JSONObject().put("extension_id", extensionId).put("line", it)) }
+        } else {
+            workerLogsMap.entries.forEach { (id, list) ->
+                synchronized(list) {
+                    list.takeLast(limit).forEach { line ->
+                        entries.put(JSONObject().put("extension_id", id).put("line", line))
+                    }
+                }
+            }
+        }
+        return JSONObject()
+            .put("count", entries.length())
+            .put("logs", entries)
+    }
+
+    private fun inspectZipManifestLocal(context: Context, uri: Uri): JSONObject {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            ZipInputStream(stream.buffered()).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val norm = entry.name.trimStart('/')
+                    if (!entry.isDirectory && (norm == "manifest.json" || norm.endsWith("/manifest.json")) && norm.count { it == '/' } <= 1) {
+                        return JSONObject(zis.readBytes().toString(Charsets.UTF_8))
+                    }
+                }
+            }
+        }
+        error("manifest.json not found in ZIP")
+    }
+
+    private fun installZipLocal(
+        ctx: Context,
+        uri: Uri,
+        folderName: String,
+        previous: BrowserExtension?,
+        asNew: Boolean
+    ): BrowserExtension {
+        val targetBase = runCatching {
+            File(LocalEnvironmentManager.getHomeDir(ctx), "extensions").apply { mkdirs() }
+        }.getOrElse { getExtensionsDir(ctx) }
+        val staging = File(ctx.cacheDir, "zip-ext-${UUID.randomUUID()}").apply { mkdirs() }
+        return try {
+            ctx.contentResolver.openInputStream(uri)?.use { stream -> unzipInto(stream, staging) }
+                ?: error("Cannot read ZIP archive")
+            // Support either root-level manifest.json or single top-level directory wrapper
+            val contentRoot = if (File(staging, "manifest.json").isFile) staging else {
+                staging.listFiles()?.singleOrNull { it.isDirectory && File(it, "manifest.json").isFile }
+                    ?: error("ZIP does not contain a top-level manifest.json")
+            }
+            val manifest = JSONObject(File(contentRoot, "manifest.json").readText())
+            if (previous != null) manifest.put("id", previous.id)
+            else if (asNew) manifest.put("id", folderName)
+            File(contentRoot, "manifest.json").writeText(manifest.toString(2))
+
+            if (previous != null && previous.dirPath.isNotBlank()) {
+                File(previous.dirPath).deleteRecursively()
+            }
+            val dest = File(targetBase, folderName)
+            if (dest.exists()) dest.deleteRecursively()
+            contentRoot.copyRecursively(dest, overwrite = true)
+
+            val parsed = BrowserExtension.fromManifest(dest, manifest)
+            CrxExtensionInstaller.writeMetadataFile(
+                dir = dest,
+                id = parsed.id,
+                sourceType = "zip",
+                updateUrl = "",
+                enabled = true,
+                allowInPrivate = previous?.allowInPrivate ?: false,
+                pinned = previous?.pinned ?: false,
+                allowUserScripts = previous?.allowUserScripts ?: false
+            )
+            loadInstalledExtensions(ctx)
+            lastError = null
+            _extensions.value.firstOrNull { it.id == parsed.id } ?: parsed
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    private fun unzipInto(stream: java.io.InputStream, destDir: File) {
+        destDir.mkdirs()
+        val base = destDir.canonicalPath + File.separator
+        ZipInputStream(stream.buffered()).use { zis ->
+            while (true) {
+                val entry = zis.nextEntry ?: break
+                val outFile = File(destDir, entry.name).canonicalFile
+                if (!outFile.path.startsWith(base)) error("Invalid path in ZIP: ${entry.name}")
+                if (entry.isDirectory) {
+                    outFile.mkdirs()
+                } else {
+                    outFile.parentFile?.mkdirs()
+                    outFile.outputStream().use { zis.copyTo(it) }
+                }
+            }
+        }
     }
 }

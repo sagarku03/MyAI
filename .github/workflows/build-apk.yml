@@ -33,6 +33,14 @@ jobs:
           java-version: '21'
           cache: 'gradle'
 
+      - name: Set up Go (IDE Bridge)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'agy_ide_bridge/go.mod'
+
+      - name: Ensure xz Compression Tool
+        run: command -v xz >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y xz-utils)
+
       - name: Accept Android SDK Licenses & Configure SDK
         run: |
           export ANDROID_SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"

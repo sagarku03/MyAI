@@ -48,6 +48,136 @@ class AuthPreferences private constructor(context: Context) {
         private const val KEY_ROOTFS_MIRROR = "env_rootfs_mirror"
         private const val KEY_TERMUX_API_PROVIDER = "env_termux_api_provider"
 
+        // Multi-Agent Binary Paths & Bridge Runtime Keys
+        const val TOKEN_LENGTH = 12
+        const val HEADER_PREFIX = "x-ag"
+        const val HEADER_SUFFIX = "_9qx"
+        const val DEFAULT_EDGE_HEADER_NAME = "X-Agentra-Key"
+        const val CHROOT_PORT_OFFSET = 100
+
+        const val DEFAULT_BRIDGE_BINARY_PATH = "~/../usr/bin/agy_ide_bridge"
+        const val DEFAULT_AGY_BINARY_PATH = "~/.local/bin/agy"
+        const val DEFAULT_CLAUDE_BINARY_PATH = "~/../usr/bin/claude"
+        const val DEFAULT_OPENCODE_BINARY_PATH = "~/.opencode/bin/opencode"
+        const val DEFAULT_CODEX_BINARY_PATH = "~/../usr/bin/codex"
+
+        val DEFAULT_HUB_URL = "http://127.0.0.1:${com.example.BuildConfig.HUB_PORT}"
+        val DEFAULT_BRIDGE_HTTP_URL = "http://127.0.0.1:${com.example.BuildConfig.BRIDGE_PORT}"
+        val DEFAULT_CHROOT_HUB_URL = "http://127.0.0.1:${com.example.BuildConfig.HUB_PORT + CHROOT_PORT_OFFSET}"
+        val DEFAULT_CHROOT_BRIDGE_HTTP_URL = "http://127.0.0.1:${com.example.BuildConfig.BRIDGE_PORT + CHROOT_PORT_OFFSET}"
+
+        fun defaultLocalHubUrl(chroot: Boolean): String = if (chroot) DEFAULT_CHROOT_HUB_URL else DEFAULT_HUB_URL
+        fun defaultLocalBridgeUrl(chroot: Boolean): String = if (chroot) DEFAULT_CHROOT_BRIDGE_HTTP_URL else DEFAULT_BRIDGE_HTTP_URL
+
+        private val secureRandom = java.security.SecureRandom()
+
+        fun generateRandomToken(): String {
+            val chars = "0123456789abcdefghijklmnopqrstuvwxyz"
+            val sb = StringBuilder(TOKEN_LENGTH)
+            for (i in 0 until TOKEN_LENGTH) sb.append(chars[secureRandom.nextInt(chars.length)])
+            return sb.toString()
+        }
+
+        fun buildFramedHeader(token: String): String {
+            val clean = token.trim().let {
+                when {
+                    it.length > TOKEN_LENGTH -> it.substring(0, TOKEN_LENGTH)
+                    it.length < TOKEN_LENGTH -> it.padEnd(TOKEN_LENGTH, '0')
+                    else -> it
+                }
+            }
+            return "$HEADER_PREFIX$clean$HEADER_SUFFIX"
+        }
+
+        @Volatile
+        var currentSecurityToken: String = ""
+
+        @Volatile
+        var currentEdgeHeaderName: String = DEFAULT_EDGE_HEADER_NAME
+
+        @Volatile
+        var currentEdgeHeaderValue: String = ""
+
+        @Volatile
+        var currentRemoteMode: Boolean = false
+
+        @Volatile
+        var currentRemoteTunnel: Boolean = false
+
+        @Volatile
+        var currentHubUrl: String = DEFAULT_HUB_URL
+
+        @Volatile
+        var currentBridgeHttpUrl: String = DEFAULT_BRIDGE_HTTP_URL
+
+        val currentBridgeWsUrl: String
+            get() = toWsUrl(currentBridgeHttpUrl)
+
+        val currentFramedHeader: String
+            get() = buildFramedHeader(currentSecurityToken)
+
+        fun edgeHeader(): Pair<String, String>? {
+            val n = currentEdgeHeaderName.trim()
+            val v = currentEdgeHeaderValue
+            return if (currentRemoteMode && !currentRemoteTunnel && n.isNotEmpty() && v.isNotEmpty()) n to v else null
+        }
+
+        fun isLoopbackHost(host: String): Boolean {
+            val h = host.lowercase()
+            return h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "0.0.0.0"
+        }
+
+        fun hostOf(url: String): String = try {
+            java.net.URI(url).host.orEmpty().removePrefix("[").removeSuffix("]")
+        } catch (_: Exception) { "" }
+
+        fun isRemoteEndpoint(): Boolean =
+            currentRemoteMode || !isLoopbackHost(hostOf(currentBridgeHttpUrl)) || !isLoopbackHost(hostOf(currentHubUrl))
+
+        fun isBridgeUrl(url: String): Boolean {
+            val a = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+            val b = runCatching { java.net.URI(currentBridgeHttpUrl) }.getOrNull() ?: return false
+            val portA = if (a.port > 0) a.port else if (a.scheme == "https") 443 else 80
+            val portB = if (b.port > 0) b.port else if (b.scheme == "https") 443 else 80
+            return a.host.equals(b.host, ignoreCase = true) && portA == portB
+        }
+
+        fun rebaseBridgeUrl(url: String): String {
+            val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return url
+            val host = uri.host ?: return url
+            if (!isLoopbackHost(host)) return url
+            val bridge = currentBridgeHttpUrl.trimEnd('/')
+            if (isLoopbackHost(hostOf(bridge))) return url
+            val tail = (uri.rawPath ?: "") + (uri.rawQuery?.let { "?$it" } ?: "")
+            return bridge + tail
+        }
+
+        fun toWsUrl(httpUrl: String): String = when {
+            httpUrl.startsWith("https://") -> httpUrl.replaceFirst("https://", "wss://")
+            httpUrl.startsWith("http://") -> httpUrl.replaceFirst("http://", "ws://")
+            else -> "ws://$httpUrl"
+        }
+
+        fun normalizeServerUrl(raw: String, defaultPort: Int): String? {
+            var text = raw.trim()
+            if (text.isEmpty()) return null
+            val hasScheme = text.startsWith("http://", ignoreCase = true) || text.startsWith("https://", ignoreCase = true)
+            if (text.contains("://") && !hasScheme) return null
+            if (!hasScheme) text = "http://$text"
+            val uri = try { java.net.URI(text) } catch (_: Exception) { return null }
+            val scheme = uri.scheme?.lowercase() ?: return null
+            val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+            if (uri.userInfo != null) return null
+            val portPart = when {
+                uri.port > 0 -> ":${uri.port}"
+                !hasScheme -> ":$defaultPort"
+                else -> ""
+            }
+            val hostPart = if (host.contains(":") && !host.startsWith("[")) "[$host]" else host
+            val path = (uri.rawPath ?: "").trimEnd('/')
+            return "$scheme://$hostPart$portPart$path"
+        }
+
         @Volatile
         private var INSTANCE: AuthPreferences? = null
 
@@ -353,5 +483,147 @@ class AuthPreferences private constructor(context: Context) {
         _isLoggedIn.value = false
         _userEmail.value = ""
         _tier.value = "free"
+    }
+
+    init {
+        val savedHub = prefs.getString("agy_hub_url", null)?.takeIf { it.isNotBlank() }
+        val savedBridge = prefs.getString("agy_bridge_http_url", null)?.takeIf { it.isNotBlank() }
+        currentHubUrl = savedHub ?: defaultLocalHubUrl(isChrootModeSync())
+        currentBridgeHttpUrl = savedBridge ?: defaultLocalBridgeUrl(isChrootModeSync())
+        currentRemoteMode = prefs.getBoolean("remote_mode", false)
+        currentRemoteTunnel = prefs.getBoolean("remote_tunnel", false)
+        currentEdgeHeaderName = prefs.getString("edge_header_name", null)?.takeIf { it.isNotBlank() } ?: DEFAULT_EDGE_HEADER_NAME
+        currentEdgeHeaderValue = prefs.getString("edge_header_value", "") ?: ""
+        val tok = prefs.getString("security_token", null)
+        if (!tok.isNullOrBlank() && tok.length == TOKEN_LENGTH) {
+            currentSecurityToken = tok
+        }
+    }
+
+    fun getSecurityTokenSync(): String {
+        val cached = currentSecurityToken
+        if (cached.length == TOKEN_LENGTH) return cached
+        val saved = prefs.getString("security_token", null)?.trim().orEmpty()
+        if (saved.length == TOKEN_LENGTH) {
+            currentSecurityToken = saved
+            return saved
+        }
+        val generated = generateRandomToken()
+        prefs.edit().putString("security_token", generated).apply()
+        currentSecurityToken = generated
+        return generated
+    }
+
+    fun saveSecurityTokenSync(token: String) {
+        val clean = token.trim()
+        val valid = if (clean.length == TOKEN_LENGTH) clean else generateRandomToken()
+        prefs.edit().putString("security_token", valid).apply()
+        currentSecurityToken = valid
+    }
+
+    fun applyLocalRuntimeUrls(chroot: Boolean) {
+        val hub = defaultLocalHubUrl(chroot)
+        val bridge = defaultLocalBridgeUrl(chroot)
+        currentHubUrl = hub
+        currentBridgeHttpUrl = bridge
+        prefs.edit().putString("agy_hub_url", hub).putString("agy_bridge_http_url", bridge).apply()
+    }
+
+    fun isChrootModeSync(): Boolean = prefs.getBoolean("use_chroot_mode", false)
+    fun setChrootModeSync(enabled: Boolean) {
+        prefs.edit().putBoolean("use_chroot_mode", enabled).commit()
+        applyLocalRuntimeUrls(enabled)
+    }
+
+    fun setEnvironmentType(type: String) {
+        val chroot = type == "UBUNTU_CHROOT"
+        prefs.edit()
+            .putString("environment_type", type)
+            .putBoolean("use_chroot_mode", chroot)
+            .commit()
+        applyLocalRuntimeUrls(chroot)
+    }
+
+    fun getChrootUsernameSync(): String = prefs.getString("chroot_username", "ubuntu") ?: "ubuntu"
+    fun setChrootUsername(username: String) {
+        prefs.edit().putString("chroot_username", username).commit()
+    }
+
+    fun setLocalToolsInstalled(installed: Boolean, version: String = "1.0.0") {
+        prefs.edit()
+            .putBoolean("local_tools_installed", installed)
+            .putString("local_tools_version", version)
+            .apply()
+    }
+
+    fun setLocalToolsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("local_tools_enabled", enabled).apply()
+    }
+
+    fun setTerminalToolEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("terminal_tool_enabled", enabled).apply()
+    }
+
+    fun flushSync() {
+        prefs.edit().commit()
+    }
+
+    fun getChrootBridgeBinSync(): String = prefs.getString("chroot_bridge_bin", "") ?: ""
+    fun getChrootAgyBinSync(): String = prefs.getString("chroot_agy_bin", "") ?: ""
+    fun getChrootClaudeBinSync(): String = prefs.getString("chroot_claude_bin", "") ?: ""
+    fun getChrootOpenCodeBinSync(): String = prefs.getString("chroot_opencode_bin", "") ?: ""
+    fun getChrootCodexBinSync(): String = prefs.getString("chroot_codex_bin", "") ?: ""
+
+    fun getAgyBridgeBinaryPathSync(): String =
+        prefs.getString("agy_bridge_binary_path", DEFAULT_BRIDGE_BINARY_PATH) ?: DEFAULT_BRIDGE_BINARY_PATH
+
+    fun saveAgyBridgeBinaryPathSync(path: String) {
+        prefs.edit().putString("agy_bridge_binary_path", path.trim().ifBlank { DEFAULT_BRIDGE_BINARY_PATH }).apply()
+    }
+
+    fun getAgyBinaryPathSync(): String =
+        prefs.getString("agy_binary_path", DEFAULT_AGY_BINARY_PATH) ?: DEFAULT_AGY_BINARY_PATH
+
+    fun saveAgyBinaryPathSync(path: String) {
+        prefs.edit().putString("agy_binary_path", path.trim().ifBlank { DEFAULT_AGY_BINARY_PATH }).apply()
+    }
+
+    fun getClaudeBinaryPathSync(): String =
+        prefs.getString("claude_binary_path", DEFAULT_CLAUDE_BINARY_PATH) ?: DEFAULT_CLAUDE_BINARY_PATH
+
+    fun saveClaudeBinaryPathSync(path: String) {
+        prefs.edit().putString("claude_binary_path", path.trim().ifBlank { DEFAULT_CLAUDE_BINARY_PATH }).apply()
+    }
+
+    fun getOpenCodeBinaryPathSync(): String =
+        prefs.getString("opencode_binary_path", DEFAULT_OPENCODE_BINARY_PATH) ?: DEFAULT_OPENCODE_BINARY_PATH
+
+    fun saveOpenCodeBinaryPathSync(path: String) {
+        prefs.edit().putString("opencode_binary_path", path.trim().ifBlank { DEFAULT_OPENCODE_BINARY_PATH }).apply()
+    }
+
+    fun getCodexBinaryPathSync(): String =
+        prefs.getString("codex_binary_path", DEFAULT_CODEX_BINARY_PATH) ?: DEFAULT_CODEX_BINARY_PATH
+
+    fun saveCodexBinaryPathSync(path: String) {
+        prefs.edit().putString("codex_binary_path", path.trim().ifBlank { DEFAULT_CODEX_BINARY_PATH }).apply()
+    }
+
+    fun getDefaultApprovalScopeSync(): String =
+        prefs.getString("default_approval_scope", "PERMISSION_SCOPE_ONCE") ?: "PERMISSION_SCOPE_ONCE"
+
+    fun saveDefaultApprovalScopeSync(scope: String) {
+        prefs.edit().putString("default_approval_scope", scope).apply()
+    }
+
+    fun getEdgeHeaderSync(): Pair<String, String> = currentEdgeHeaderName to currentEdgeHeaderValue
+
+    fun saveEdgeHeaderSync(name: String, value: String) {
+        currentEdgeHeaderName = name.trim().ifBlank { DEFAULT_EDGE_HEADER_NAME }
+        currentEdgeHeaderValue = value.trim()
+        prefs.edit()
+            .putString("edge_header_name", currentEdgeHeaderName)
+            .putString("edge_header_value", currentEdgeHeaderValue)
+            .apply()
     }
 }

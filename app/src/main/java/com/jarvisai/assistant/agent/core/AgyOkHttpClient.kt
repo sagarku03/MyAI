@@ -2,6 +2,7 @@ package com.jarvisai.assistant.agent.core
 
 import android.util.Log
 import com.jarvisai.assistant.data.remote.JarvisHubConfig
+import com.jarvisai.assistant.data.remote.core.LocalDirectProxySelector
 import com.jarvisai.assistant.data.remote.inspector.NetworkInspectorInterceptor
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
@@ -42,6 +43,7 @@ object AgyOkHttpClient {
 
     private val tokenFetchClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .proxySelector(LocalDirectProxySelector)
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(3, TimeUnit.SECONDS)
             .build()
@@ -55,6 +57,7 @@ object AgyOkHttpClient {
         val connectionPool = ConnectionPool(16, 5, TimeUnit.MINUTES)
 
         OkHttpClient.Builder()
+            .proxySelector(LocalDirectProxySelector)
             .dispatcher(dispatcher)
             .connectionPool(connectionPool)
             .connectTimeout(10, TimeUnit.SECONDS)

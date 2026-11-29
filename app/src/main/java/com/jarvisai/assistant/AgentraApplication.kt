@@ -19,6 +19,14 @@ class AgentraApplication : Application() {
             return
         }
         SshSessionFactory.init(this)
+        com.jarvisai.assistant.adb.DeviceAccess.init(this)
+        com.jarvisai.assistant.terminal.chroot.ChrootManager.init(this)
+        com.jarvisai.assistant.terminal.chroot.ChrootManager.leaveIfNotInThisBuild(this)
+        com.jarvisai.assistant.data.render.RenderBundle.init(this)
+        com.jarvisai.assistant.data.context.GlobalContext.init(this)
+        com.jarvisai.assistant.data.memory.AgentMemory.init(this)
+        com.jarvisai.assistant.data.remote.PromptExpansion.init(this)
+        com.jarvisai.assistant.agent.agy.AgyCloud.init(this)
         runCatching {
             HermesConsciousnessVault.ensureInitialized(this)
             ChargingTelemetryManager.register(this)

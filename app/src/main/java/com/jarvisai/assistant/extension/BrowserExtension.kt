@@ -9,8 +9,36 @@ data class ExtensionSkill(
     val name: String,
     val title: String,
     val description: String,
-    val path: String
+    val path: String,
+    val detailDir: String? = null
 )
+
+data class PluginSource(
+    val repo: String,
+    val ref: String,
+    val path: String,
+    val commit: String = ""
+) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("repo", repo)
+        .put("ref", ref)
+        .put("path", path)
+        .apply { if (commit.isNotBlank()) put("commit", commit) }
+
+    companion object {
+        const val AGENTRA_FILE = ".agentra-source.json"
+        const val LEGACY_FILE = ".antigem-source.json"
+
+        fun read(dir: File): PluginSource? {
+            val f = listOf(File(dir, AGENTRA_FILE), File(dir, LEGACY_FILE)).firstOrNull { it.isFile } ?: return null
+            return runCatching {
+                JSONObject(f.readText()).let {
+                    PluginSource(it.getString("repo"), it.optString("ref"), it.optString("path"), it.optString("commit"))
+                }
+            }.getOrNull()
+        }
+    }
+}
 
 data class ContentScriptSpec(
     val matches: List<String> = emptyList(),
@@ -70,7 +98,12 @@ data class BrowserExtension(
     val actionTitle: String = "",
     val pinned: Boolean = false,
     val allowUserScripts: Boolean = false,
-    val defaultLocale: String = "en"
+    val defaultLocale: String = "en",
+    val folderName: String = "",
+    val skillCount: Int = skills.size,
+    val source: PluginSource? = null,
+    val location: String = "installed",
+    val needsApproval: Boolean = false
 ) {
     val hasCustomUiPage: Boolean
         get() = popupFile.isNotBlank() || sidePanelPath.isNotBlank() || optionsPage.isNotBlank() || newTabOverridePage.isNotBlank()
@@ -81,6 +114,23 @@ data class BrowserExtension(
     fun safeHostId(): String = id.lowercase().replace(Regex("[^a-z0-9-]"), "-").trim('-').ifBlank { "ext" }
 
     fun extensionOrigin(): String = "https://ext-${safeHostId()}.jarvis.invalid"
+
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("version", version)
+        put("description", description)
+        put("toolCount", toolCount)
+        put("skillCount", skillCount)
+        put("folderName", folderName.ifBlank { File(dirPath).name.ifBlank { id } })
+        put("permissions", JSONArray(permissions))
+        put("isEnabled", isEnabled)
+        put("dirPath", dirPath)
+        put("iconPath", iconPath)
+        put("location", location)
+        put("needsApproval", needsApproval)
+        source?.let { put("source", it.toJson()) }
+    }
 
     companion object {
         const val META_FILE_NAME = ".jarvis_ext_meta.json"
@@ -288,7 +338,49 @@ data class BrowserExtension(
                 actionTitle = cleanActionTitle,
                 pinned = metaJson?.optBoolean("pinned", false) ?: false,
                 allowUserScripts = metaJson?.optBoolean("allowUserScripts", false) ?: false,
-                defaultLocale = defaultLocale
+                defaultLocale = defaultLocale,
+                folderName = dir.name,
+                skillCount = skillList.size,
+                source = PluginSource.read(dir)
+            )
+        }
+
+        fun fromBridgeJson(o: JSONObject): BrowserExtension {
+            val skillsArr = o.optJSONArray("skills")
+            val skillsList = if (skillsArr != null) {
+                (0 until skillsArr.length()).mapNotNull { i ->
+                    val s = skillsArr.optJSONObject(i) ?: return@mapNotNull null
+                    ExtensionSkill(
+                        name = s.optString("name"),
+                        title = s.optString("title"),
+                        description = s.optString("description"),
+                        path = s.optString("path"),
+                        detailDir = s.optString("detailDir").ifBlank { null }
+                    )
+                }
+            } else emptyList()
+            val dirPath = o.optString("dirPath")
+            val folder = o.optString("folderName").ifBlank {
+                if (dirPath.isNotBlank()) File(dirPath).name else o.optString("id")
+            }
+            return BrowserExtension(
+                id = o.getString("id"),
+                name = o.optString("name").ifBlank { o.getString("id") },
+                version = o.optString("version", "1.0.0"),
+                description = o.optString("description"),
+                toolCount = o.optInt("toolCount", 0),
+                permissions = jsonArrayToStringList(o.optJSONArray("permissions")),
+                isEnabled = o.optBoolean("isEnabled", true),
+                dirPath = dirPath,
+                iconPath = o.optString("iconPath"),
+                skills = skillsList,
+                folderName = folder,
+                skillCount = o.optInt("skillCount", skillsList.size),
+                source = o.optJSONObject("source")?.let {
+                    PluginSource(it.optString("repo"), it.optString("ref"), it.optString("path"), it.optString("commit"))
+                },
+                location = o.optString("location", "installed"),
+                needsApproval = o.optBoolean("needsApproval", false)
             )
         }
 

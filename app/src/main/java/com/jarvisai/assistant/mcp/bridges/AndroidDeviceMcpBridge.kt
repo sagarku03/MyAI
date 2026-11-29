@@ -16,6 +16,9 @@ import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.jarvisai.assistant.adb.AdbConnectManager
+import com.jarvisai.assistant.adb.DeviceAccess
+import com.jarvisai.assistant.adb.RootShell
+import com.jarvisai.assistant.adb.ShizukuShell
 import com.jarvisai.assistant.security.SecureApiKeyManager
 import com.jarvisai.assistant.service.JarvisAccessibilityService
 import com.jarvisai.assistant.service.LiveAgentToolExecutor
@@ -47,7 +50,10 @@ object AndroidDeviceMcpBridge {
     private var lastAdbAutoEnableAttemptMs: Long = 0L
 
     fun init(context: Context) {
-        appContext = context.applicationContext
+        val app = context.applicationContext
+        appContext = app
+        AdbConnectManager.init(app)
+        DeviceAccess.init(app)
     }
 
     private fun resolveContext(): Context? =
@@ -233,8 +239,21 @@ object AndroidDeviceMcpBridge {
         put(toolSpec("android_stop_task", "Stops any currently running autonomous mobile task or undoes the last action.", emptyList()))
         put(toolSpec(
             "android_open_accessibility_settings",
-            "Auto-enables Agentra Accessibility Service if Wireless ADB is connected, or opens Android Accessibility Settings so the user can toggle Agentra ON.",
+            "Auto-enables Agentra Accessibility Service if ADB/Shizuku/Root access is connected, or opens Android Accessibility Settings so the user can toggle Agentra ON.",
             emptyList()
+        ))
+        put(toolSpec(
+            "android_install_apk",
+            "Installs an APK file from storage using the active device access mode (ADB, Shizuku, or Root).",
+            listOf("path"),
+            "path" to "string"
+        ))
+        put(toolSpec(
+            "android_adb_shell",
+            "Runs a shell command on this phone (pm, am, settings, dumpsys, input, cmd, svc, wm...) through the access picked in Settings -> ADB Connect (ADB, Shizuku, or Root).",
+            listOf("command"),
+            "command" to "string",
+            "timeout_seconds" to "integer"
         ))
     }
 
@@ -334,12 +353,20 @@ object AndroidDeviceMcpBridge {
                 val a11yEnabled = JarvisAccessibilityService.isAccessibilityEnabled(ctx)
                 val a11yMalfunctioning = JarvisAccessibilityService.isAccessibilityMalfunctioning(ctx)
                 val adbState = AdbConnectManager.deviceState.value
+                val accessMode = DeviceAccess.mode.value
+                val shizukuStatus = ShizukuShell.status.value
+                val rootState = RootShell.state.value
                 outcomeToMcpJson(outcome).apply {
                     put("accessibility_running", a11yRunning)
                     put("accessibility_enabled", a11yEnabled)
                     put("accessibility_malfunctioning", a11yMalfunctioning)
                     put("adb_connected", adbState.isConnected)
                     put("adb_serial", adbState.deviceSerial ?: "")
+                    put("device_access_mode", accessMode.key)
+                    put("device_access_ready", isAdbAvailable())
+                    put("device_access_detail", DeviceAccess.describe())
+                    put("shizuku_ready", shizukuStatus.ready)
+                    put("root_granted", rootState.check == RootShell.Check.GRANTED)
                     put("screen_width", dm.widthPixels)
                     put("screen_height", dm.heightPixels)
                 }
@@ -390,6 +417,37 @@ object AndroidDeviceMcpBridge {
             }
 
             "android_open_accessibility_settings" -> executeOpenOrEnableAccessibility(ctx)
+
+            "android_install_apk" -> {
+                val apkPath = args.optString("path", "").trim()
+                if (apkPath.isBlank()) return JSONObject().put("error", "Missing 'path' parameter.")
+                val res = DeviceAccess.installApk(apkPath)
+                if (res.exitCode == 0 || res.output.contains("Success")) {
+                    JSONObject()
+                        .put("status", "SUCCESS")
+                        .put("mode", DeviceAccess.mode.value.key)
+                        .put("output", res.output.trim())
+                } else {
+                    JSONObject().put("error", res.output.ifBlank { "APK install failed (exit ${res.exitCode})" })
+                }
+            }
+
+            "android_adb_shell" -> {
+                val cmd = args.optString("command", "").trim()
+                if (cmd.isBlank()) return JSONObject().put("error", "Missing 'command' parameter.")
+                val timeoutSec = args.optInt("timeout_seconds", 30).coerceIn(1, 300)
+                val res = DeviceAccess.shell(cmd, seconds = timeoutSec)
+                val out = res.output.ifBlank { "(no output)" }.let {
+                    if (it.length > 60_000) it.take(60_000) + "\n…(truncated)" else it
+                }
+                JSONObject().apply {
+                    put("mode", DeviceAccess.mode.value.key)
+                    put("exit_code", res.exitCode)
+                    put("output", out)
+                    put("duration_ms", res.durationMs)
+                    if (res.exitCode != 0) put("error", "Exit code ${res.exitCode}: $out")
+                }
+            }
 
             // =========================================================================
             // 2. AUTONOMOUS SCREEN PILOT & ACCESSIBILITY / ADB HYBRID TOOLS
@@ -679,7 +737,11 @@ object AndroidDeviceMcpBridge {
         JarvisAccessibilityService.instance != null ||
             JarvisAccessibilityService.isAccessibilityEnabled(ctx)
 
-    private fun isAdbAvailable(): Boolean = AdbConnectManager.deviceState.value.isConnected
+    private fun isAdbAvailable(): Boolean =
+        AdbConnectManager.deviceState.value.isConnected ||
+            ShizukuShell.status.value.ready ||
+            RootShell.state.value.check == RootShell.Check.GRANTED ||
+            AdbConnectManager.state.value.pairedOnce
 
     private suspend fun ensureAccessibilityOrTryAdbAutoEnable(ctx: Context) {
         if (JarvisAccessibilityService.instance != null) return
@@ -790,6 +852,10 @@ object AndroidDeviceMcpBridge {
     }
 
     private suspend fun captureScreenshotViaAdb(ctx: Context): Bitmap? = withContext(Dispatchers.IO) {
+        val bytes = runCatching { DeviceAccess.screencapPng() }.getOrNull()
+        if (bytes != null && bytes.isNotEmpty()) {
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { return@withContext it }
+        }
         val tmpFile = File(ctx.cacheDir, "adb_cap_${System.currentTimeMillis()}.png")
         try {
             LocalTerminalBridge.instance.init(ctx)
@@ -811,6 +877,18 @@ object AndroidDeviceMcpBridge {
     }
 
     private suspend fun executeAdbUiDump(): JSONObject = withContext(Dispatchers.IO) {
+        val shellRes = runCatching {
+            DeviceAccess.shell(
+                "uiautomator dump /data/local/tmp/agentra_ui.xml >/dev/null 2>&1 && cat /data/local/tmp/agentra_ui.xml",
+                seconds = 15
+            )
+        }.getOrNull()
+        if (shellRes != null && shellRes.exitCode == 0 && shellRes.output.contains("<hierarchy")) {
+            return@withContext JSONObject()
+                .put("status", "SUCCESS")
+                .put("engine", "device_uiautomator_${DeviceAccess.mode.value.key}")
+                .put("ui_xml", shellRes.output.take(14_000))
+        }
         val res = runCatching {
             LocalTerminalBridge.instance.executeCommand(
                 "adb shell uiautomator dump /sdcard/agentra_ui.xml >/dev/null 2>&1 && adb shell cat /sdcard/agentra_ui.xml",
@@ -823,7 +901,7 @@ object AndroidDeviceMcpBridge {
                 .put("engine", "adb_uiautomator")
                 .put("ui_xml", res.output.take(14_000))
         } else {
-            JSONObject().put("error", "ADB UI hierarchy dump failed: ${res?.output?.take(200) ?: "no output"}")
+            JSONObject().put("error", "UI hierarchy dump failed: ${shellRes?.output?.take(200) ?: res?.output?.take(200) ?: "no output"}")
         }
     }
 
@@ -832,14 +910,17 @@ object AndroidDeviceMcpBridge {
         successKey: String,
         extra: JSONObject = JSONObject()
     ): JSONObject = withContext(Dispatchers.IO) {
-        val res = runCatching {
-            LocalTerminalBridge.instance.executeCommand(command, timeoutMs = 15_000L)
-        }.getOrNull()
+        val shellCmd = if (command.startsWith("adb shell ")) command.removePrefix("adb shell ") else null
+        val res = if (shellCmd != null) {
+            runCatching { DeviceAccess.shell(shellCmd, seconds = 15) }.getOrNull()
+        } else {
+            runCatching { LocalTerminalBridge.instance.executeCommand(command, timeoutMs = 15_000L) }.getOrNull()
+        }
         val ok = res != null && res.exitCode == 0
         JSONObject(extra.toString()).apply {
             put(successKey, ok)
-            put("engine", "adb_shell")
-            if (!ok) put("error", "ADB command failed: ${res?.output?.take(200) ?: "unknown error"}")
+            put("engine", if (shellCmd != null) "device_shell_${DeviceAccess.mode.value.key}" else "adb_shell")
+            if (!ok) put("error", "Device command failed: ${res?.output?.take(200) ?: "unknown error"}")
         }
     }
 

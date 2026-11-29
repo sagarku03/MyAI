@@ -57,7 +57,8 @@ class LocalPtySession(
     var tmuxWindowIndex: Int = -1,
     val tmuxSessionName: String = LocalTerminalManager.TMUX_SESSION_NAME,
     initialPaneId: String = "",
-    initialWindowId: String = ""
+    initialWindowId: String = "",
+    val rawShellArgs: Array<String>? = null
 ) : TerminalSessionClient {
 
     private val tag = "AgentraTerminal"
@@ -159,6 +160,36 @@ class LocalPtySession(
             runCatching { terminalSession.updateSize(safeCols, safeRows) }
             startSshBridge(safeCols, safeRows)
         } else {
+            val isChroot = rawShellArgs != null || com.jarvisai.assistant.terminal.chroot.ChrootManager.isActive(context)
+            if (isChroot) {
+                val shellBinary = "/system/bin/sh"
+                val termuxHome = homeDir.absolutePath
+                val chrootCwd = workingDirectory.takeIf {
+                    it.startsWith("/") && !it.startsWith(termuxHome) && !it.startsWith(context.filesDir.absolutePath)
+                }
+                val cwd = context.filesDir.absolutePath
+                val shellArgs = rawShellArgs ?: com.jarvisai.assistant.terminal.chroot.ChrootManager.terminalArgs(
+                    context, chrootCwd, initialCommand, execShellAfterCommand
+                )
+                val envList = arrayOf(
+                    "PATH=${System.getenv("PATH") ?: "/system/bin:/system/xbin"}",
+                    "ANDROID_ROOT=/system",
+                    "ANDROID_DATA=/data",
+                    "TERM=xterm-256color",
+                    "COLORTERM=truecolor",
+                    "LANG=C.UTF-8",
+                    "COLUMNS=$safeCols",
+                    "LINES=$safeRows"
+                )
+                terminalSession = createTerminalSessionCompat(
+                    shellPath = shellBinary,
+                    cwd = cwd,
+                    args = shellArgs,
+                    env = envList,
+                    transcriptRows = bufferRows,
+                    client = this
+                )
+            } else {
             // Ensure runtime hooks, glibc, and Agentra termux-api dispatcher are ready
             runCatching {
                 LocalEnvironmentManager.ensureGlibcEnvironment(context)
@@ -267,6 +298,7 @@ class LocalPtySession(
                 }
             } else {
                 launchDirectWithFallback(shellBinary, shellArgs, env, bufferRows)
+            }
             }
 
             runCatching {
@@ -1064,7 +1096,8 @@ object LocalTerminalManager {
         forceShell: String? = null,
         initialCommand: String? = null,
         sessionTitle: String? = null,
-        forceLocal: Boolean = false
+        forceLocal: Boolean = false,
+        rawShellArgs: Array<String>? = null
     ): LocalPtySession {
         val appCtx = context.applicationContext
         val sshCfg = resolveSshParams(appCtx)
@@ -1129,7 +1162,8 @@ object LocalTerminalManager {
             initialCols = lastKnownCols,
             initialRows = lastKnownRows,
             initialWidthPx = lastKnownWidthPx,
-            initialHeightPx = lastKnownHeightPx
+            initialHeightPx = lastKnownHeightPx,
+            rawShellArgs = rawShellArgs
         )
         _sessions.value = _sessions.value + session
         _activeSessionId.value = session.id

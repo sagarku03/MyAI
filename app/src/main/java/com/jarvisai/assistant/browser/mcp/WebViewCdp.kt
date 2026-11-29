@@ -38,9 +38,15 @@ class CdpSession private constructor(
     @Volatile
     var closed = false
         private set
+    @Volatile
+    var onClosed: (() -> Unit)? = null
 
     companion object {
         private const val TAG = "WebViewCdp"
+
+        fun socketName(): String = "webview_devtools_remote_${Process.myPid()}"
+
+        suspend fun open(targetId: String = ""): CdpSession = connect(targetId = targetId)
 
         /**
          * Queries `/json/list` on `webview_devtools_remote_<pid>` to discover active WebView targets.
@@ -265,7 +271,7 @@ class CdpSession private constructor(
         output.flush()
     }
 
-    suspend fun send(method: String, params: JSONObject = JSONObject()): JSONObject = withContext(Dispatchers.IO) {
+    suspend fun send(method: String, params: JSONObject = JSONObject(), timeoutMs: Long = 15000L): JSONObject = withContext(Dispatchers.IO) {
         if (closed) throw CdpException("CDP session is closed")
         val id = ids.incrementAndGet()
         val deferred = CompletableDeferred<JSONObject>()
@@ -287,7 +293,7 @@ class CdpSession private constructor(
             }
         }
 
-        withTimeout(15000) {
+        withTimeout(timeoutMs) {
             val resp = deferred.await()
             if (resp.has("error")) {
                 throw CdpException(resp.getJSONObject("error").optString("message", "CDP Error"))
@@ -367,5 +373,88 @@ class CdpSession private constructor(
         runCatching { socket.close() }
         pending.values.forEach { it.cancel() }
         pending.clear()
+        runCatching { onClosed?.invoke() }
+    }
+}
+
+/**
+ * Per-tab DevTools connection registry for [com.jarvisai.assistant.browser.BrowserSessionManager].
+ */
+object BrowserCdp {
+    private const val TAG = "BrowserCdp"
+    private val sessions = ConcurrentHashMap<String, CdpSession>()
+    private val locks = ConcurrentHashMap<String, Mutex>()
+    private val failedAt = ConcurrentHashMap<String, Long>()
+
+    fun isAttached(tabId: String): Boolean = sessions[tabId]?.closed == false
+
+    suspend fun session(tab: com.jarvisai.assistant.browser.BrowserTab): CdpSession? {
+        sessions[tab.id]?.let { if (!it.closed) return it else sessions.remove(tab.id, it) }
+        if (com.jarvisai.assistant.browser.BrowserIdentity.isGoogleSignInUrl(tab.url)) return null
+        failedAt[tab.id]?.let { if (System.currentTimeMillis() - it < 15_000L) return null }
+        return locks.getOrPut(tab.id) { Mutex() }.withLock {
+            sessions[tab.id]?.takeIf { !it.closed }?.let { return@withLock it }
+            val opened = runCatching { connectTab(tab) }
+                .onFailure { Log.w(TAG, "DevTools unavailable for tab ${tab.id}: ${it.message}") }
+                .getOrNull()
+            if (opened == null) failedAt[tab.id] = System.currentTimeMillis() else failedAt.remove(tab.id)
+            if (opened == null && sessions.isEmpty()) com.jarvisai.assistant.browser.WebDebug.drop("cdp")
+            opened
+        }
+    }
+
+    private suspend fun connectTab(tab: com.jarvisai.assistant.browser.BrowserTab): CdpSession? {
+        val manager = com.jarvisai.assistant.browser.BrowserSessionManager.instance
+        withContext(Dispatchers.Main) { com.jarvisai.assistant.browser.WebDebug.hold("cdp") }
+        repeat(2) {
+            manager.evalJs(tab.id, "window.__antigemTabId=${JSONObject.quote(tab.id)};true").getOrElse { return null }
+            val currentUrl = withContext(Dispatchers.Main) { tab.webView?.url.orEmpty() }
+            val claimed = sessions.values.filter { !it.closed }.map { it.targetId }.toSet()
+            val found = withContext(Dispatchers.IO) {
+                val list = CdpSession.listTargets()
+                val pages = (0 until list.length()).map { list.getJSONObject(it) }
+                    .filter { it.optString("type") == "page" && it.optString("id") !in claimed }
+                    .sortedBy { if (it.optString("url") == currentUrl) 0 else 1 }
+                for (target in pages) {
+                    val session = runCatching { CdpSession.open(target.getString("id")) }.getOrNull() ?: continue
+                    val marker = runCatching {
+                        session.send(
+                            "Runtime.evaluate",
+                            JSONObject().put("expression", "window.__antigemTabId").put("returnByValue", true),
+                            3000L
+                        ).optJSONObject("result")?.optString("value")
+                    }.getOrNull()
+                    if (marker == tab.id) return@withContext session
+                    session.close()
+                }
+                null
+            }
+            if (found != null) {
+                found.onClosed = {
+                    sessions.remove(tab.id, found)
+                    if (sessions.isEmpty()) com.jarvisai.assistant.browser.WebDebug.drop("cdp")
+                }
+                sessions[tab.id] = found
+                return found
+            }
+        }
+        return null
+    }
+
+    fun release(tabId: String) {
+        sessions.remove(tabId)?.close()
+        failedAt.remove(tabId)
+    }
+
+    fun releaseThen(tabId: String, then: () -> Unit) {
+        val session = sessions.remove(tabId)
+        if (session == null) {
+            then()
+        } else {
+            thread(name = "cdp-release", isDaemon = true) {
+                runCatching { session.close() }
+                android.os.Handler(android.os.Looper.getMainLooper()).post(then)
+            }
+        }
     }
 }

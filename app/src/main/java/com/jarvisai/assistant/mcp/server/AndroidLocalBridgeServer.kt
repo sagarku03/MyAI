@@ -43,6 +43,9 @@ class AndroidLocalBridgeServer private constructor() {
     private var isRunning = false
     @Volatile
     private var appContext: Context? = null
+    @Volatile
+    var boundPort: Int = com.jarvisai.assistant.data.remote.JarvisHubConfig.ISOLATED_MCP_PORT
+        private set
     private val threadPool = Executors.newCachedThreadPool()
     private val serverScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val sseSessions = ConcurrentHashMap<String, SseSession>()
@@ -59,7 +62,9 @@ class AndroidLocalBridgeServer private constructor() {
     fun start(context: Context, port: Int = com.jarvisai.assistant.data.remote.JarvisHubConfig.ISOLATED_MCP_PORT) {
         val ctx = context.applicationContext
         appContext = ctx
+        com.jarvisai.assistant.data.remote.LocalServerAuth.key(ctx)
         AndroidDeviceMcpBridge.init(ctx)
+        com.jarvisai.assistant.adb.DeviceAccess.init(ctx)
         NotesMcpBridge.init(ctx)
         ThemeMcpBridge.init(ctx)
         McpEcosystemBridge.init(ctx)
@@ -68,6 +73,7 @@ class AndroidLocalBridgeServer private constructor() {
         runCatching {
             com.jarvisai.assistant.terminal.LocalEnvironmentManager.ensureMcpStdioBridgeScript(ctx)
             com.jarvisai.assistant.terminal.LocalEnvironmentManager.ensureJarvisMcpCliScript(ctx)
+            com.jarvisai.assistant.adb.DeviceAccess.ensureTerminalCommands(ctx)
         }
         if (isRunning && serverSocket != null && !serverSocket!!.isClosed) return
         isRunning = true
@@ -77,7 +83,10 @@ class AndroidLocalBridgeServer private constructor() {
         serverScope.launch {
             val bindAddr = runCatching { InetAddress.getByName("127.0.0.1") }.getOrNull()
             try {
-                serverSocket = ServerSocket(port, 50, bindAddr)
+                serverSocket = ServerSocket(port, 50, bindAddr).also {
+                    boundPort = it.localPort
+                    runCatching { com.jarvisai.assistant.adb.DeviceAccess.ensureTerminalCommands(ctx) }
+                }
                 Log.i(TAG, "Isolated Jarvis MCP Server running at http://127.0.0.1:$port")
 
                 while (isRunning && serverSocket != null && !serverSocket!!.isClosed) {
@@ -159,7 +168,7 @@ class AndroidLocalBridgeServer private constructor() {
         try {
             socket.use { s ->
                 s.soTimeout = 120_000
-                val input = s.getInputStream()
+                val input = BufferedInputStream(s.getInputStream(), 64 * 1024)
                 val output = s.getOutputStream()
 
                 val request = readHttpRequest(input) ?: return
@@ -235,6 +244,32 @@ class AndroidLocalBridgeServer private constructor() {
                 output.write(header.toByteArray(Charsets.UTF_8))
                 output.write(bytes)
                 output.flush()
+                return
+            }
+
+            if ((request.path == "/api/device/exec" && request.method.equals("POST", ignoreCase = true)) ||
+                (request.path == "/api/device/exit" && request.method.equals("GET", ignoreCase = true))
+            ) {
+                val ctx = appContext
+                if (ctx == null || !com.jarvisai.assistant.data.remote.LocalServerAuth.matches(ctx, request.headers["x-device-id"])) {
+                    val err = "{\"error\":\"Unauthorized: invalid X-Device-Id\"}".toByteArray(Charsets.UTF_8)
+                    val hdr = "HTTP/1.1 401 Unauthorized\r\n" +
+                        "Content-Type: application/json; charset=utf-8\r\n" +
+                        corsHeaderBlock +
+                        "Content-Length: ${err.size}\r\n" +
+                        "Connection: close\r\n\r\n"
+                    output.write(hdr.toByteArray(Charsets.UTF_8))
+                    output.write(err)
+                    output.flush()
+                    return
+                }
+                if (request.path == "/api/device/exec") {
+                    runBlocking {
+                        com.jarvisai.assistant.adb.DeviceAccess.serveExec(request.headers, request.bodyBytes, input, output)
+                    }
+                } else {
+                    com.jarvisai.assistant.adb.DeviceAccess.serveExit(request.query, output)
+                }
                 return
             }
 
@@ -384,11 +419,11 @@ class AndroidLocalBridgeServer private constructor() {
         val path: String,
         val query: String,
         val headers: Map<String, String>,
-        val body: String
+        val body: String,
+        val bodyBytes: ByteArray = ByteArray(0)
     )
 
-    private fun readHttpRequest(input: InputStream): ParsedRequest? {
-        val buffered = BufferedInputStream(input, 64 * 1024)
+    private fun readHttpRequest(buffered: BufferedInputStream): ParsedRequest? {
         val headerStream = ByteArrayOutputStream()
         var b: Int
         var prev = 0
@@ -434,7 +469,7 @@ class AndroidLocalBridgeServer private constructor() {
             readExactBytes(buffered, contentLength.coerceAtLeast(0).coerceAtMost(4_000_000))
         }
 
-        return ParsedRequest(method, path, query, headersMap, String(bodyBytes, Charsets.UTF_8))
+        return ParsedRequest(method, path, query, headersMap, String(bodyBytes, Charsets.UTF_8), bodyBytes)
     }
 
     private fun readExactBytes(input: InputStream, length: Int): ByteArray {
@@ -525,8 +560,10 @@ class AndroidLocalBridgeServer private constructor() {
                     "initialize" -> {
                         val lowerPath = path.lowercase()
                         val isBrowserEndpoint = lowerPath.contains("browser")
+                        val isExtDevEndpoint = lowerPath.contains("extension_developer")
                         val serverName = when {
                             isBrowserEndpoint -> "browser_mcp"
+                            isExtDevEndpoint -> "custom_plugin_developer_mcp"
                             lowerPath.contains("filesystem") -> "filesystem"
                             lowerPath.contains("terminal") -> "terminal_mcp"
                             lowerPath.contains("android") -> "android_mcp"
@@ -535,7 +572,13 @@ class AndroidLocalBridgeServer private constructor() {
                         val res = JSONObject().apply {
                             put("protocolVersion", "2024-11-05")
                             if (isBrowserEndpoint) {
-                                put("instructions", com.jarvisai.assistant.browser.mcp.BrowserMcp.INSTRUCTIONS)
+                                val reaNote = appContext?.let { com.jarvisai.assistant.data.rea.ReaManager.browserMcpNote(it) } ?: ""
+                                put("instructions", com.jarvisai.assistant.browser.mcp.BrowserMcp.INSTRUCTIONS + reaNote)
+                            } else if (isExtDevEndpoint) {
+                                put(
+                                    "instructions",
+                                    "Start with webview_extension_docs. Read developer-mcp.md and the required API references, create a draft, write files, install or update, discover tools with webview_extension_test, and inspect logs to fix failures. No app source or manual ZIP handling is needed."
+                                )
                             } else if (lowerPath == "/mcp" || lowerPath == "/") {
                                 put(
                                     "instructions",
@@ -570,6 +613,10 @@ class AndroidLocalBridgeServer private constructor() {
                         val args = params.optJSONObject("arguments") ?: JSONObject()
                         val result = dispatchToolCall(path, toolName, args)
                             ?: return@runBlocking createJsonRpcError(id, -32601, "Method not found: Unknown tool $toolName")
+
+                        if (result.has("content") && result.optJSONArray("content") != null) {
+                            return@runBlocking createJsonRpcSuccess(id, result)
+                        }
 
                         val contentArray = JSONArray()
                         val imageB64 = result.optString("image_base64", "").trim()
@@ -659,6 +706,9 @@ class AndroidLocalBridgeServer private constructor() {
             clean.contains("extension_developer") -> {
                 val combined = JSONArray()
                 val seen = mutableSetOf<String>()
+                appContext?.let { ctx ->
+                    appendUnique(combined, seen, com.jarvisai.assistant.browser.WebViewExtensionDeveloper.tools(ctx))
+                }
                 appendUnique(combined, seen, listExtensionDeveloperTools())
                 appendUnique(combined, seen, McpEcosystemBridge.listAuthoringAndManagementTools())
                 combined
@@ -678,6 +728,9 @@ class AndroidLocalBridgeServer private constructor() {
                 appendUnique(combined, seen, McpEcosystemBridge.listFilesystemTools())
                 appendUnique(combined, seen, McpEcosystemBridge.listAuthoringAndManagementTools())
                 appendUnique(combined, seen, McpEcosystemBridge.listAllCustomToolsAcrossServers())
+                appContext?.let { ctx ->
+                    appendUnique(combined, seen, com.jarvisai.assistant.browser.WebViewExtensionDeveloper.tools(ctx))
+                }
                 appendUnique(combined, seen, listExtensionDeveloperTools())
                 appendUnique(combined, seen, listAllEnabledExtensionsTools())
                 combined
@@ -702,6 +755,10 @@ class AndroidLocalBridgeServer private constructor() {
             toolName.startsWith("notes_") -> NotesMcpBridge.callTool(toolName, args)
             toolName.startsWith("theme_") -> ThemeMcpBridge.callTool(toolName, args)
             toolName.startsWith("flow_") || toolName.startsWith("deepx_") -> FlowMcpBridge.callTool(toolName, args)
+            toolName.startsWith("webview_extension_") -> {
+                val ctx = appContext ?: return JSONObject().put("error", "Context unavailable")
+                com.jarvisai.assistant.browser.WebViewExtensionDeveloper.call(ctx, toolName, args)
+            }
             toolName.startsWith("ext_dev_") -> callExtensionDeveloperTool(toolName, args)
             toolName.startsWith("mini_app_") -> callMiniAppDeveloperTool(toolName, args)
             path.contains("/extension/") -> {

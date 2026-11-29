@@ -80,16 +80,16 @@ class AdbPairingService : Service() {
             ACTION_CODE -> {
                 val results = RemoteInput.getResultsFromIntent(intent)
                 val rawCode = results?.getCharSequence(KEY_PAIRING_CODE)?.toString()?.trim().orEmpty()
-                val digitsOnly = rawCode.filter { it.isDigit() }
-                if (digitsOnly.isNotEmpty()) {
+                val hasDigits = Regex("\\d{6}").containsMatchIn(rawCode)
+                if (hasDigits) {
                     promoteToForeground(
                         buildPairingNotification(
                             title = "Pairing Wireless ADB...",
-                            text = "Submitting code $digitsOnly to 127.0.0.1...",
+                            text = "Submitting code $rawCode to 127.0.0.1...",
                             showInput = false
                         )
                     )
-                    AdbConnectManager.submitPairingCode(digitsOnly)
+                    AdbConnectManager.submitPairingCode(rawCode)
                 } else {
                     promoteToForeground(
                         buildPairingNotification(

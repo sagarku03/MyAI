@@ -205,6 +205,7 @@ open class TermuxService : Service() {
         hubSupervisorJob?.cancel()
         actionReleaseWakeLock()
         runCatching { LocalServerManager.stopServer() }
+        runCatching { com.jarvisai.assistant.terminal.chroot.ChrootManager.onAppExit(this) }
         stopSelf()
     }
 }

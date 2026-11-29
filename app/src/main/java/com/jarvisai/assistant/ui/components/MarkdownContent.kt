@@ -75,6 +75,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.jarvisai.assistant.data.render.ChemNotation
+import com.jarvisai.assistant.data.render.RenderBundle
+import com.jarvisai.assistant.data.render.RenderComponent
 import com.jarvisai.assistant.model.ChoiceResponseItem
 import com.jarvisai.assistant.model.ToolCall
 import ru.noties.jlatexmath.JLatexMathDrawable
@@ -91,10 +94,12 @@ object LatexDrawableCache {
     fun getOrCreate(
         rawLatex: String,
         textSizePx: Float,
-        argbColor: Int
+        argbColor: Int,
+        expandChem: Boolean = !RenderBundle.isInitialized || RenderBundle.isActive(RenderComponent.CHEM)
     ): JLatexMathDrawable? {
-        val clean = stripLatexDelimiters(rawLatex)
-        if (clean.isBlank()) return null
+        val stripped = stripLatexDelimiters(rawLatex)
+        if (stripped.isBlank()) return null
+        val clean = if (expandChem) ChemNotation.expand(stripped) else stripped
         val key = (clean.hashCode() * 31 + textSizePx.toInt()) * 31 + argbColor
         synchronized(cache) {
             cache.get(key)?.let { return it }
@@ -145,9 +150,14 @@ fun NativeMathView(
     val density = LocalDensity.current
     val textSizePx = with(density) { fontSize.toPx() }
     val argb = textColor.toArgb()
+    val chemActive = if (RenderBundle.isInitialized) {
+        RenderComponent.CHEM in RenderBundle.active.value
+    } else {
+        true
+    }
 
-    val drawable = remember(latex, textSizePx, argb) {
-        LatexDrawableCache.getOrCreate(latex, textSizePx, argb)
+    val drawable = remember(latex, textSizePx, argb, chemActive) {
+        LatexDrawableCache.getOrCreate(latex, textSizePx, argb, expandChem = chemActive)
     }
 
     if (drawable == null) {
@@ -345,6 +355,9 @@ fun MarkdownContent(
 
                     val stemKind = StemKind.fromLang(lowerLang)
                     when {
+                        MemoryBlocks.isMemoryLang(lowerLang) -> {
+                            MemoryChipView(body = segment.code, complete = true)
+                        }
                         lowerLang == "mermaid" -> {
                             MermaidDiagramView(code = segment.code)
                         }

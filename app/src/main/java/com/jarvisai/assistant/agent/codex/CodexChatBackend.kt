@@ -37,6 +37,7 @@ class CodexChatBackend(
     private var activeJob: Job? = null
 
     val preferences = CodexPreferences(context)
+    val bridgeClient = CodexBridgeClient()
 
     override val kind: AgentKind = AgentKind.CODEX
     override val conversations: StateFlow<List<Conversation>> = store.conversations
@@ -50,8 +51,17 @@ class CodexChatBackend(
     private val _lastWorkspaceDiff = MutableStateFlow("")
     val lastWorkspaceDiff: StateFlow<String> = _lastWorkspaceDiff.asStateFlow()
 
+    private val _bridgeStatus = MutableStateFlow<CodexStatus?>(null)
+    val bridgeStatus: StateFlow<CodexStatus?> = _bridgeStatus.asStateFlow()
+
     init {
+        com.jarvisai.assistant.data.context.GlobalContext.init(context)
+        com.jarvisai.assistant.data.remote.PromptExpansion.init(context)
         store.ensureActiveConversation(defaultModel = preferences.state.value.model)
+    }
+
+    suspend fun refreshBridgeStatus(): Result<CodexStatus> {
+        return bridgeClient.status().onSuccess { _bridgeStatus.value = it }
     }
 
     private fun resolveWorkingDirectory(): String {
@@ -66,11 +76,12 @@ class CodexChatBackend(
     }
 
     override fun startNewChat() {
-        store.createNewConversation(
+        val conv = store.createNewConversation(
             title = "Codex Task ${conversations.value.size + 1}",
             workingDirectory = resolveWorkingDirectory(),
             modelId = preferences.state.value.model
         )
+        com.jarvisai.assistant.data.context.GlobalContext.restart(conv.id)
     }
 
     override fun selectConversation(id: String) {
@@ -81,11 +92,19 @@ class CodexChatBackend(
         if (content.isBlank()) return
         val cfg = preferences.state.value
         val conv = store.ensureActiveConversation(defaultModel = cfg.model)
+        val hasEarlier = store.messages.value.any { it.conversationId == conv.id }
+        val displayContent = com.jarvisai.assistant.data.remote.PromptExpansion.collapse(content)
+        val expanded = com.jarvisai.assistant.data.remote.PromptExpansion.expand(content, context)
+        val (outboundPrompt, ctxFingerprint) = com.jarvisai.assistant.data.context.GlobalContext.wrap(
+            chatId = conv.id,
+            hasEarlierMessages = hasEarlier,
+            text = expanded
+        )
         store.appendMessage(
             ChatMessage(
                 conversationId = conv.id,
                 role = "user",
-                content = content
+                content = displayContent
             )
         )
         store.setError(null)
@@ -93,10 +112,14 @@ class CodexChatBackend(
 
         val assistantMsgId = UUID.randomUUID().toString()
         val workDir = resolveWorkingDirectory()
-        val cleanPrompt = content.replace("'", "'\\''")
+        val cleanPrompt = outboundPrompt.replace("'", "'\\''")
 
         activeJob?.cancel()
         activeJob = scope.launch {
+            if (ctxFingerprint != null) {
+                com.jarvisai.assistant.data.context.GlobalContext.markSent(conv.id, ctxFingerprint)
+            }
+            var cancelled = false
             try {
                 val cmd = "cd '$workDir' && codex --model ${cfg.model} --approval-mode ${cfg.approvalPolicy.cliFlag} -q '$cleanPrompt' 2>&1"
                 LocalTerminalBridge.instance.executeStreamingCommand(
@@ -170,10 +193,16 @@ class CodexChatBackend(
 
                 store.updateMessage(conv.id, assistantMsgId) { it.copy(isStreaming = false) }
                 refreshWorkspaceDiff()
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                cancelled = true
+                throw ce
             } catch (e: Exception) {
                 store.setError("Codex error: ${e.localizedMessage ?: "Failed to run codex CLI"}")
             } finally {
                 store.setStreaming(false)
+                if (!cancelled) {
+                    com.jarvisai.assistant.agent.ChatCompletionMonitor.notifyTurnCompleted(conv)
+                }
             }
         }
     }
@@ -188,6 +217,7 @@ class CodexChatBackend(
     }
 
     override fun deleteConversation(id: String) {
+        com.jarvisai.assistant.data.context.GlobalContext.forget(id)
         store.deleteConversation(id)
     }
 
@@ -196,11 +226,17 @@ class CodexChatBackend(
     }
 
     override fun retryConnections() {
-        scope.launch { refreshWorkspaceDiff() }
+        scope.launch {
+            refreshBridgeStatus()
+            refreshWorkspaceDiff()
+        }
     }
 
     override fun onAppForegrounded() {
-        scope.launch { refreshWorkspaceDiff() }
+        scope.launch {
+            refreshBridgeStatus()
+            refreshWorkspaceDiff()
+        }
     }
 
     override fun resolveApproval(requestId: String, allow: Boolean, alwaysAllowForSession: Boolean) {

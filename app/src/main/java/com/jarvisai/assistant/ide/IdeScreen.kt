@@ -130,6 +130,7 @@ fun IdeScreen(
     var fontSizeSp by remember { mutableFloatStateOf(13.5f) }
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
+    var showHtmlPreview by remember { mutableStateOf(false) }
 
     var editorViewInstance by remember { mutableStateOf<CodeEditorView?>(null) }
 
@@ -395,9 +396,16 @@ fun IdeScreen(
 
     val activeTab = openTabs.firstOrNull { it.path == activeTabPath }
     val isAnyDirty = activeTab?.isDirty == true
+    val isHtmlActiveTab = remember(activeTab?.path) {
+        activeTab?.path?.substringAfterLast('.', "")?.lowercase() in HTML_PREVIEW_EXTS
+    }
+    LaunchedEffect(activeTab?.path) {
+        if (!isHtmlActiveTab) showHtmlPreview = false
+    }
     val isImeVisible = WindowInsets.isImeVisible
 
-    val hasInternalOverlay = activeExecutionRequest != null ||
+    val hasInternalOverlay = showHtmlPreview ||
+        activeExecutionRequest != null ||
         showProjectPicker ||
         showSidebar ||
         activeDiffRequest != null ||
@@ -410,6 +418,7 @@ fun IdeScreen(
 
     BackHandler(enabled = isActive && hasInternalOverlay) {
         when {
+            showHtmlPreview -> showHtmlPreview = false
             showAndroidDevDialog -> showAndroidDevDialog = false
             showTerminalDialog -> showTerminalDialog = false
             showDaemonLogsDialog -> showDaemonLogsDialog = false
@@ -872,11 +881,29 @@ fun IdeScreen(
                         }
                     }
 
-                    // Subtle inline Undo / Redo / Find micro actions on right of tab bar
+                    // Subtle inline Preview / Undo / Redo micro actions on right of tab bar
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(end = 4.dp)
                     ) {
+                        if (isHtmlActiveTab) {
+                            IconButton(
+                                onClick = {
+                                    flushActiveTabBuffer()
+                                    showHtmlPreview = !showHtmlPreview
+                                },
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("ide_toolbar_html_preview")
+                            ) {
+                                Icon(
+                                    imageVector = if (showHtmlPreview) Icons.Outlined.Code else Icons.Outlined.Visibility,
+                                    contentDescription = if (showHtmlPreview) "Back to Code" else "Live HTML Preview",
+                                    tint = if (showHtmlPreview) IdeAccent else IdeTextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = { editorViewInstance?.undo() },
                             modifier = Modifier
@@ -906,6 +933,21 @@ fun IdeScreen(
                     }
                 }
                 HorizontalDivider(color = IdeBorder, thickness = 1.dp)
+                activeTab?.let { curTab ->
+                    ActiveFilePathBar(
+                        tab = curTab,
+                        projectPath = currentProjectDir.absolutePath,
+                        onOpenFolder = { folder ->
+                            val dir = File(folder)
+                            if (dir.isDirectory) {
+                                currentProjectDir = dir
+                                ActiveCodeEditorRegistry.currentProjectPath = dir.absolutePath
+                                Toast.makeText(context, "Opened project folder: ${dir.name}", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = IdeBorder, thickness = 1.dp)
+                }
             }
 
             // =================================================================
@@ -1071,6 +1113,16 @@ fun IdeScreen(
                             }
                         }
                     }
+                }
+
+                if (showHtmlPreview && activeTab != null && isHtmlActiveTab && diffReq == null && imageFile == null) {
+                    HtmlFilePreview(
+                        path = activeTab.path,
+                        html = activeTab.content,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.White)
+                    )
                 }
 
                 if (imageFile != null && diffReq == null) {

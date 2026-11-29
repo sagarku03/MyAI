@@ -20,6 +20,17 @@ build/
 local.properties
 .env
 debug.keystore
+agy_ide_bridge/pkg/buildinfo/version.json
+agy_ide_bridge/bin/
+agy_ide_bridge/agy_ide_bridge
+agy_ide_bridge/agy_ide_bridge_android
+app/src/main/assets/bin/agy_ide_bridge
+app/src/main/assets/bin/agy_ide_bridge.xz
+app/src/main/assets/bin/agy_ide_bridge_linux.xz
+.gitnexus/
+.claude/
+AGENTS.md
+CLAUDE.md
 
 *.jks
 *.keystore

@@ -13,7 +13,7 @@ fi
 # ==============================================================================
 # Agentra Git Repository Cloner
 # Usage: git_clone <public https url> [folder name]
-# Clones into $HOME/projects/<folder name> by default.
+# Clones into $HOME/<folder name>; the name defaults to the repository's name.
 # ==============================================================================
 set -uo pipefail
 
@@ -25,9 +25,6 @@ trim() {
 }
 
 HOME_DIR="${HOME:-/data/data/ai.agentra/files/home}"
-DEFAULT_PROJECTS_DIR="${HOME_DIR}/projects"
-mkdir -p "$DEFAULT_PROJECTS_DIR"
-
 REPO_URL="$(trim "${1:-}")"
 FOLDER_NAME="$(trim "${2:-}")"
 
@@ -39,7 +36,6 @@ if [ -z "$REPO_URL" ]; then
     echo "❌ Error: No repository URL given."
     exit 1
 fi
-
 case "$REPO_URL" in
     https://*) ;;
     *)
@@ -52,14 +48,12 @@ if [ -z "$FOLDER_NAME" ]; then
     FOLDER_NAME="$(basename "${REPO_URL%/}")"
     FOLDER_NAME="${FOLDER_NAME%.git}"
 fi
-
 if [ -z "$FOLDER_NAME" ] || [ "$FOLDER_NAME" = "." ] || [ "$FOLDER_NAME" = ".." ] || ! [[ "$FOLDER_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
     echo "❌ Error: Invalid project name '$FOLDER_NAME' (use letters, numbers, '.', '_' or '-')."
     exit 1
 fi
 
-TARGET_DIR="${DEFAULT_PROJECTS_DIR}/${FOLDER_NAME}"
-
+TARGET_DIR="${HOME_DIR}/${FOLDER_NAME}"
 echo "Repository : $REPO_URL"
 echo "Target     : $TARGET_DIR"
 echo "================================================"
@@ -82,10 +76,14 @@ if [ -e "$TARGET_DIR" ]; then
     rmdir "$TARGET_DIR" || { echo "❌ Error: Could not remove empty folder '$TARGET_DIR'."; exit 1; }
 fi
 
+# public repos only: fail instead of waiting for a username/password prompt
 export GIT_TERMINAL_PROMPT=0
+
 echo "[git] git clone --progress $REPO_URL $TARGET_DIR"
+# git draws progress with carriage returns; split them into lines for the log
 git clone --progress "$REPO_URL" "$TARGET_DIR" 2>&1 | tr '\r' '\n'
 STATUS=$?
+
 if [ $STATUS -ne 0 ]; then
     echo "❌ Error: git clone failed (exit $STATUS)."
     exit $STATUS

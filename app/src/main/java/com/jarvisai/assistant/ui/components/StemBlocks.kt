@@ -1,15 +1,16 @@
 package com.jarvisai.assistant.ui.components
 
-import android.content.ClipData
-import android.content.ClipboardManager
+import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Paint
+import android.os.Handler
+import android.os.Looper
+import android.view.MotionEvent
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,18 +20,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.OpenInFull
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,44 +53,57 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import com.jarvisai.assistant.data.clipboard.SafeClipboard
 import com.jarvisai.assistant.data.render.ChemNotation
+import com.jarvisai.assistant.data.render.RenderBundle
+import com.jarvisai.assistant.data.render.RenderComponent
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.exp
-import kotlin.math.hypot
-import kotlin.math.ln
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.pow
-import kotlin.math.sin
-import kotlin.math.sqrt
+import java.io.File
+import java.security.MessageDigest
 
-enum class StemKind(val prefKey: String, val label: String, val lang: String) {
-    CHEM("chem", "CHEMISTRY", "chem"),
-    SMILES("smiles", "MOLECULE", "smiles"),
-    FUNCTION_PLOT("functionplot", "FUNCTION PLOT", "functionplot"),
-    JSXGRAPH("jsxgraph", "GEOMETRY", "jsxgraph"),
-    MATTER("matter", "PHYSICS SIM", "matter"),
-    TIKZ("tikz", "TIKZ DIAGRAM", "tikz");
+private val StemTerracotta = Color(0xFFD97757)
+private val StemQuotaGreen = Color(0xFF22C55E)
+
+/**
+ * The STEM blocks a fenced code block can be (by its language).
+ * [CHEM] renders natively via [ChemNotation] + [NativeMathView]; bundle-backed blocks render offline
+ * via WebView/TikZJax when enabled and downloaded in Settings -> STEM & diagrams.
+ */
+enum class StemKind(
+    val component: RenderComponent,
+    val prefKey: String,
+    val label: String,
+    val lang: String,
+    val interactive: Boolean
+) {
+    CHEM(RenderComponent.CHEM, "chem", "CHEMISTRY", "chem", false),
+    SMILES(RenderComponent.SMILES, "smiles", "MOLECULE", "smiles", false),
+    FUNCTION_PLOT(RenderComponent.FUNCTION_PLOT, "functionplot", "FUNCTION PLOT", "functionplot", true),
+    JSXGRAPH(RenderComponent.JSXGRAPH, "jsxgraph", "GEOMETRY", "jsxgraph", true),
+    MATTER(RenderComponent.MATTER, "matter", "SIMULATION", "matter", true),
+    TIKZ(RenderComponent.TIKZ, "tikz", "TIKZ", "tikz", false);
 
     companion object {
         fun fromLang(lang: String): StemKind? = when (lang.trim().lowercase()) {
@@ -87,516 +111,672 @@ enum class StemKind(val prefKey: String, val label: String, val lang: String) {
             "smiles" -> SMILES
             "functionplot", "function-plot", "function_plot", "plot" -> FUNCTION_PLOT
             "jsxgraph", "geometry" -> JSXGRAPH
-            "matter", "matterjs", "matter-js", "physics" -> MATTER
+            "matter", "matterjs", "matter-js", "matter.js", "physics" -> MATTER
             "tikz", "circuitikz", "tikzpicture" -> TIKZ
             else -> null
         }
     }
 }
 
+/**
+ * Compatibility wrapper synced with [RenderBundle] so callers reading [enabledKinds] observe live settings.
+ */
 object StemRenderPreferences {
-    private const val PREFS = "agentra_stem_render"
-    private val _enabledKinds = MutableStateFlow(StemKind.entries.toSet())
+    private val _enabledKinds = MutableStateFlow(setOf(StemKind.CHEM))
     val enabledKinds: StateFlow<Set<StemKind>> = _enabledKinds.asStateFlow()
 
-    @Volatile
-    private var loaded = false
-
     fun init(context: Context) {
-        if (loaded) return
-        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val enabled = StemKind.entries.filter { prefs.getBoolean("kind_${it.prefKey}", true) }.toSet()
-        _enabledKinds.value = enabled
-        loaded = true
+        RenderBundle.init(context)
+        syncFromBundle()
+    }
+
+    fun isEnabled(kind: StemKind): Boolean {
+        syncFromBundle()
+        return kind in _enabledKinds.value
     }
 
     fun setEnabled(context: Context, kind: StemKind, enabled: Boolean) {
-        init(context)
-        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean("kind_${kind.prefKey}", enabled).apply()
-        val next = _enabledKinds.value.toMutableSet()
-        if (enabled) next.add(kind) else next.remove(kind)
-        _enabledKinds.value = next
+        RenderBundle.init(context)
+        RenderBundle.setEnabled(kind.component, enabled)
+        syncFromBundle()
+    }
+
+    private fun syncFromBundle() {
+        val active = RenderBundle.active.value
+        _enabledKinds.value = StemKind.entries.filter { it.component in active }.toSet()
     }
 }
 
+/**
+ * A STEM block in the chat: Diagram / Code tabs, copy, fullscreen (and restart for simulations).
+ * When its component is switched off or the bundle isn't installed, it renders as a standard [CodeBlock].
+ */
 @Composable
-fun StemBlockView(
-    kind: StemKind,
-    code: String,
-    modifier: Modifier = Modifier
-) {
+fun StemBlockView(kind: StemKind, code: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    LaunchedEffect(Unit) { StemRenderPreferences.init(context) }
-    val enabledKinds by StemRenderPreferences.enabledKinds.collectAsState()
-
-    if (kind !in enabledKinds) {
+    remember { RenderBundle.init(context) }
+    val active by RenderBundle.active.collectAsState()
+    if (kind.component !in active) {
         CodeBlock(code = code, language = kind.lang, modifier = modifier)
         return
     }
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Render, 1 = Source
+    val bg = MaterialTheme.colorScheme.background
+    val isDark = androidx.compose.foundation.isSystemInDarkTheme() ||
+        ((0.299f * bg.red + 0.587f * bg.green + 0.114f * bg.blue) < 0.5f)
+    var selectedTab by remember { mutableIntStateOf(0) }
     var isCopied by remember { mutableStateOf(false) }
     var isFullscreen by remember { mutableStateOf(false) }
+    var restartKey by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(isCopied) {
         if (isCopied) {
-            delay(2000)
+            delay(2500)
             isCopied = false
         }
     }
-
-    val copyCode = {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText(kind.label, code))
-        isCopied = true
-        Toast.makeText(context, "${kind.label} source copied", Toast.LENGTH_SHORT).show()
+    val copy = {
+        if (SafeClipboard.copy(context, kind.label, code)) {
+            isCopied = true
+            Toast.makeText(context, "Copied diagram code", Toast.LENGTH_SHORT).show()
+        }
     }
 
+    var tikzSvg by remember(code) { mutableStateOf<String?>(null) }
+
     Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp)
-            .testTag("stem_block_${kind.prefKey}"),
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0xFF0D1422),
-        border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f))
+        modifier = modifier.fillMaxWidth().padding(vertical = 6.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFF131D31))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Science,
-                    contentDescription = kind.label,
-                    tint = Color(0xFF38BDF8),
-                    modifier = Modifier.size(16.dp)
-                )
+                Icon(Icons.Outlined.Science, null, tint = StemTerracotta, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = kind.label,
-                    fontSize = 11.sp,
+                    kind.label,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF38BDF8),
-                    letterSpacing = 0.6.sp
+                    color = StemTerracotta,
+                    letterSpacing = 0.5.sp
                 )
                 Spacer(Modifier.weight(1f))
-                StemTabPill("Render", selectedTab == 0) { selectedTab = 0 }
+                StemTabs(selectedTab) { selectedTab = it }
                 Spacer(Modifier.width(4.dp))
-                StemTabPill("Code", selectedTab == 1) { selectedTab = 1 }
-                Spacer(Modifier.width(4.dp))
-                IconButton(onClick = copyCode, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        imageVector = if (isCopied) Icons.Default.Check else Icons.Outlined.ContentCopy,
-                        contentDescription = "Copy STEM source",
-                        tint = if (isCopied) Color(0xFF10B981) else Color(0xFF94A3B8),
-                        modifier = Modifier.size(15.dp)
-                    )
+                if (kind == StemKind.MATTER && selectedTab == 0) {
+                    StemIconButton(Icons.Outlined.RestartAlt, "Restart") { restartKey++ }
                 }
-                IconButton(onClick = { isFullscreen = true }, modifier = Modifier.size(30.dp)) {
-                    Icon(
-                        imageVector = Icons.Outlined.OpenInFull,
-                        contentDescription = "Fullscreen diagram",
-                        tint = Color(0xFF94A3B8),
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
+                StemIconButton(
+                    if (isCopied) Icons.Default.Check else Icons.Outlined.ContentCopy,
+                    "Copy",
+                    if (isCopied) StemQuotaGreen else null
+                ) { copy() }
+                StemIconButton(Icons.Outlined.OpenInFull, "Fullscreen") { isFullscreen = true }
             }
-
-            if (selectedTab == 1) {
-                CodeBlock(code = code, language = kind.lang, modifier = Modifier.padding(8.dp))
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+            if (selectedTab == 0) {
+                when (kind) {
+                    StemKind.CHEM -> {
+                        val latex = remember(code) { ChemNotation.toLatex(code) }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            NativeMathView(
+                                latex = latex,
+                                isDisplay = true,
+                                textColor = Color(0xFF38BDF8)
+                            )
+                        }
+                    }
+                    StemKind.TIKZ -> TikzBody(code = code, isDark = isDark, onSvg = { tikzSvg = it })
+                    else -> {
+                        val html = remember(kind, code, isDark) { StemHtml.page(kind, code, isDark, fullscreen = false) }
+                        StemWebView(html = html, reloadKey = restartKey, interactive = kind.interactive)
+                    }
+                }
             } else {
-                StemDiagramBody(kind = kind, code = code, heightDp = 210)
+                CodeBlock(code = code, language = kind.lang)
             }
         }
     }
 
     if (isFullscreen) {
-        Dialog(
-            onDismissRequest = { isFullscreen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth(0.95f)
-                    .padding(12.dp),
-                shape = RoundedCornerShape(18.dp),
-                color = Color(0xFF0A0F1A),
-                border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f))
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(kind.label, color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                        IconButton(onClick = { isFullscreen = false }) {
-                            Icon(Icons.Default.Close, contentDescription = "Close fullscreen", tint = Color.White)
-                        }
-                    }
-                    StemDiagramBody(kind = kind, code = code, heightDp = 360)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StemTabPill(label: String, selected: Boolean, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(8.dp),
-        color = if (selected) Color(0xFF38BDF8).copy(alpha = 0.22f) else Color.Transparent,
-        border = if (selected) BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.5f)) else null
-    ) {
-        Text(
-            text = label,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            color = if (selected) Color.White else Color(0xFF94A3B8),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
-    }
-}
-
-@Composable
-private fun StemDiagramBody(kind: StemKind, code: String, heightDp: Int) {
-    when (kind) {
-        StemKind.CHEM -> {
-            val latex = remember(code) { ChemNotation.toLatex(code) }
-            Box(modifier = Modifier.padding(12.dp)) {
-                NativeMathView(latex = latex, isDisplay = true, textColor = Color(0xFF38BDF8))
-            }
-        }
-        StemKind.SMILES -> {
-            SmilesCanvasView(smiles = code, heightDp = heightDp)
-        }
-        StemKind.FUNCTION_PLOT -> {
-            FunctionPlotCanvasView(spec = code, heightDp = heightDp)
-        }
-        StemKind.JSXGRAPH, StemKind.MATTER, StemKind.TIKZ -> {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "${kind.label} Blueprint (Native Offline Mode)",
-                    color = Color(0xFF93C5FD),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = code.trim(),
-                    color = Color(0xFFE2E8F0),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
-                    lineHeight = 18.sp
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SmilesCanvasView(smiles: String, heightDp: Int) {
-    val graph = remember(smiles) { ChemNotation.parseSmiles(smiles) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "SMILES: ${graph.smiles}",
-                color = Color(0xFF94A3B8),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.5.sp
-            )
-            if (graph.formula.isNotBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFF1E293B)
-                ) {
-                    Text(
-                        text = graph.formula,
-                        color = Color(0xFF10B981),
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
-            }
-        }
-
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(heightDp.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF070C16))
-        ) {
-            if (graph.atoms.isEmpty()) return@Canvas
-            val minX = graph.atoms.minOf { it.x }
-            val maxX = graph.atoms.maxOf { it.x }
-            val minY = graph.atoms.minOf { it.y }
-            val maxY = graph.atoms.maxOf { it.y }
-            val spanX = max(maxX - minX, 1f)
-            val spanY = max(maxY - minY, 1f)
-            val pad = 42f
-            val scale = min((size.width - pad * 2) / spanX, (size.height - pad * 2) / spanY)
-            val offsetX = (size.width - spanX * scale) / 2f - minX * scale
-            val offsetY = (size.height - spanY * scale) / 2f - minY * scale
-
-            fun pos(idx: Int): Offset {
-                val a = graph.atoms[idx]
-                return Offset(a.x * scale + offsetX, a.y * scale + offsetY)
-            }
-
-            // Draw bonds
-            graph.bonds.forEach { bond ->
-                val p1 = pos(bond.from)
-                val p2 = pos(bond.to)
-                val dx = p2.x - p1.x
-                val dy = p2.y - p1.y
-                val len = max(hypot(dx, dy), 1f)
-                val nx = -dy / len * 4.5f
-                val ny = dx / len * 4.5f
-
-                when (bond.order) {
-                    2 -> {
-                        drawLine(Color(0xFF38BDF8), Offset(p1.x + nx, p1.y + ny), Offset(p2.x + nx, p2.y + ny), strokeWidth = 3f, cap = StrokeCap.Round)
-                        drawLine(Color(0xFF38BDF8), Offset(p1.x - nx, p1.y - ny), Offset(p2.x - nx, p2.y - ny), strokeWidth = 3f, cap = StrokeCap.Round)
-                    }
-                    3 -> {
-                        drawLine(Color(0xFFF59E0B), p1, p2, strokeWidth = 3f, cap = StrokeCap.Round)
-                        drawLine(Color(0xFFF59E0B), Offset(p1.x + nx * 1.4f, p1.y + ny * 1.4f), Offset(p2.x + nx * 1.4f, p2.y + ny * 1.4f), strokeWidth = 2.5f)
-                        drawLine(Color(0xFFF59E0B), Offset(p1.x - nx * 1.4f, p1.y - ny * 1.4f), Offset(p2.x - nx * 1.4f, p2.y - ny * 1.4f), strokeWidth = 2.5f)
-                    }
-                    else -> {
-                        drawLine(Color(0xFF94A3B8), p1, p2, strokeWidth = 3.2f, cap = StrokeCap.Round)
-                    }
-                }
-            }
-
-            // Draw atoms
-            val textPaint = Paint().apply {
-                isAntiAlias = true
-                textAlign = Paint.Align.CENTER
-                textSize = 26f
-                isFakeBoldText = true
-            }
-            graph.atoms.forEach { atom ->
-                val p = pos(atom.index)
-                val elemColor = when (atom.symbol) {
-                    "O" -> Color(0xFFEF4444)
-                    "N" -> Color(0xFF60A5FA)
-                    "S" -> Color(0xFFFACC15)
-                    "Cl", "F", "Br" -> Color(0xFF10B981)
-                    "P" -> Color(0xFFF97316)
-                    else -> Color(0xFFE2E8F0)
-                }
-                drawCircle(Color(0xFF0D1422), radius = 16f, center = p)
-                drawCircle(elemColor.copy(alpha = 0.25f), radius = 16f, center = p)
-                textPaint.color = android.graphics.Color.argb(
-                    (elemColor.alpha * 255).toInt(),
-                    (elemColor.red * 255).toInt(),
-                    (elemColor.green * 255).toInt(),
-                    (elemColor.blue * 255).toInt()
-                )
-                drawContext.canvas.nativeCanvas.drawText(atom.symbol, p.x, p.y + 9f, textPaint)
-            }
-        }
-    }
-}
-
-@Composable
-private fun FunctionPlotCanvasView(spec: String, heightDp: Int) {
-    val parsed = remember(spec) { parsePlotSpec(spec) }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(
-            text = "y = ${parsed.expressions.joinToString(" , ")}",
-            color = Color(0xFF93C5FD),
-            fontFamily = FontFamily.Monospace,
-            fontSize = 12.sp
-        )
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(heightDp.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color(0xFF070C16))
-        ) {
-            val xMin = parsed.xMin
-            val xMax = parsed.xMax
-            val yMin = parsed.yMin
-            val yMax = parsed.yMax
-            fun sx(x: Double): Float = ((x - xMin) / (xMax - xMin) * size.width).toFloat()
-            fun sy(y: Double): Float = (size.height - (y - yMin) / (yMax - yMin) * size.height).toFloat()
-
-            // Grid & Axes
-            val zeroX = sx(0.0)
-            val zeroY = sy(0.0)
-            if (zeroX in 0f..size.width) {
-                drawLine(Color(0xFF334155), Offset(zeroX, 0f), Offset(zeroX, size.height), strokeWidth = 2f)
-            }
-            if (zeroY in 0f..size.height) {
-                drawLine(Color(0xFF334155), Offset(0f, zeroY), Offset(size.width, zeroY), strokeWidth = 2f)
-            }
-
-            val colors = listOf(Color(0xFF38BDF8), Color(0xFF10B981), Color(0xFFF59E0B), Color(0xFFF472B6))
-            parsed.expressions.forEachIndexed { idx, expr ->
-                val path = Path()
-                var started = false
-                val samples = 240
-                for (i in 0..samples) {
-                    val x = xMin + (xMax - xMin) * i / samples.toDouble()
-                    val y = evalSimpleExpr(expr, x)
-                    if (y.isFinite() && abs(y) < 1e6) {
-                        val px = sx(x)
-                        val py = sy(y)
-                        if (!started) {
-                            path.moveTo(px, py)
-                            started = true
-                        } else {
-                            path.lineTo(px, py)
-                        }
-                    } else {
-                        started = false
-                    }
-                }
-                drawPath(path, color = colors[idx % colors.size], style = Stroke(width = 3.5f))
-            }
-        }
-    }
-}
-
-private data class PlotSpec(
-    val expressions: List<String>,
-    val xMin: Double = -6.0,
-    val xMax: Double = 6.0,
-    val yMin: Double = -4.0,
-    val yMax: Double = 4.0
-)
-
-private fun parsePlotSpec(raw: String): PlotSpec {
-    val trimmed = raw.trim()
-    val json = runCatching { JSONObject(trimmed) }.getOrNull()
-    if (json != null) {
-        val data = json.optJSONArray("data")
-        val exprs = mutableListOf<String>()
-        if (data != null) {
-            for (i in 0 until data.length()) {
-                val fn = data.optJSONObject(i)?.optString("fn").orEmpty().trim()
-                if (fn.isNotBlank()) exprs.add(fn)
-            }
-        }
-        val xDom = json.optJSONObject("xAxis")?.optJSONArray("domain")
-        val yDom = json.optJSONObject("yAxis")?.optJSONArray("domain")
-        return PlotSpec(
-            expressions = exprs.ifEmpty { listOf("sin(x)") },
-            xMin = xDom?.optDouble(0, -6.0) ?: -6.0,
-            xMax = xDom?.optDouble(1, 6.0) ?: 6.0,
-            yMin = yDom?.optDouble(0, -4.0) ?: -4.0,
-            yMax = yDom?.optDouble(1, 4.0) ?: 4.0
-        )
-    }
-    val lines = trimmed.lines().map { it.trim().removePrefix("y=").removePrefix("y =").trim() }.filter { it.isNotEmpty() }
-    return PlotSpec(expressions = lines.ifEmpty { listOf("sin(x)") })
-}
-
-/** Recursive-descent evaluator supporting +, -, *, /, ^, x, sin, cos, exp, ln, sqrt, abs. */
-private fun evalSimpleExpr(expr: String, xVal: Double): Double =
-    runCatching { SimpleExprParser(expr.replace(" ", "").lowercase(), xVal).parseExpr() }.getOrDefault(Double.NaN)
-
-private class SimpleExprParser(private val s: String, private val xVal: Double) {
-    private var pos = 0
-
-    private fun peek(): Char = if (pos < s.length) s[pos] else '\u0000'
-
-    fun parseExpr(): Double {
-        var left = parseTerm()
-        while (peek() == '+' || peek() == '-') {
-            val op = s[pos++]
-            val right = parseTerm()
-            left = if (op == '+') left + right else left - right
-        }
-        return left
-    }
-
-    private fun parseTerm(): Double {
-        var left = parsePower()
-        while (peek() == '*' || peek() == '/') {
-            val op = s[pos++]
-            val right = parsePower()
-            left = if (op == '*') left * right else left / right
-        }
-        return left
-    }
-
-    private fun parsePower(): Double {
-        val base = parseUnary()
-        return if (peek() == '^') {
-            pos++
-            base.pow(parsePower())
+        if (kind == StemKind.CHEM) {
+            StemChemFullscreenDialog(code = code, onCopy = copy, onDismiss = { isFullscreen = false })
         } else {
-            base
+            val html = remember(kind, code, isDark, tikzSvg) {
+                if (kind == StemKind.TIKZ) tikzSvg?.let { StemHtml.tikzSvgPage(it, isDark) }
+                else StemHtml.page(kind, code, isDark, fullscreen = true)
+            }
+            StemFullscreenDialog(kind = kind, code = code, html = html, onCopy = copy, onDismiss = { isFullscreen = false })
         }
     }
+}
 
-    private fun parseUnary(): Double = when (peek()) {
-        '+' -> { pos++; parseUnary() }
-        '-' -> { pos++; -parseUnary() }
-        else -> parsePrimary()
-    }
-
-    private fun parsePrimary(): Double {
-        if (peek() == '(') {
-            pos++
-            val v = parseExpr()
-            if (peek() == ')') pos++
-            return v
-        }
-        if (peek().isDigit() || peek() == '.') {
-            val start = pos
-            while (peek().isDigit() || peek() == '.') pos++
-            return s.substring(start, pos).toDoubleOrNull() ?: Double.NaN
-        }
-        if (peek().isLetter()) {
-            val start = pos
-            while (peek().isLetter()) pos++
-            val name = s.substring(start, pos)
-            if (name == "x") return xVal
-            if (name == "pi") return Math.PI
-            if (name == "e") return Math.E
-            if (peek() == '(') {
-                pos++
-                val arg = parseExpr()
-                if (peek() == ')') pos++
-                return when (name) {
-                    "sin" -> sin(arg)
-                    "cos" -> cos(arg)
-                    "tan" -> kotlin.math.tan(arg)
-                    "exp" -> exp(arg)
-                    "ln", "log" -> ln(arg)
-                    "sqrt" -> sqrt(arg)
-                    "abs" -> abs(arg)
-                    else -> Double.NaN
+@Composable
+private fun StemChemFullscreenDialog(code: String, onCopy: () -> Unit, onDismiss: () -> Unit) {
+    val latex = remember(code) { ChemNotation.toLatex(code) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                Row(
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Close") }
+                    Spacer(Modifier.width(6.dp))
+                    Text("Chemical Equations", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    StemIconButton(Icons.Outlined.ContentCopy, "Copy") { onCopy() }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                    NativeMathView(latex = latex, isDisplay = true, textColor = Color(0xFF38BDF8), fontSize = 22.sp)
                 }
             }
         }
-        return Double.NaN
     }
 }
+
+@Composable
+private fun StemTabs(selected: Int, onSelect: (Int) -> Unit) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(2.dp)
+            .selectableGroup()
+    ) {
+        listOf("Diagram", "Code").forEachIndexed { i, label ->
+            Box(
+                Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected == i) StemTerracotta else Color.Transparent)
+                    .selectable(selected = selected == i, role = Role.Tab) { onSelect(i) }
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    label,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (selected == i) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StemIconButton(icon: ImageVector, label: String, tint: Color? = null, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(28.dp)) {
+        Icon(icon, label, tint = tint ?: MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), modifier = Modifier.size(15.dp))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- WebView
+
+private class StemBridge {
+    private val main = Handler(Looper.getMainLooper())
+    var onHeight: ((Int) -> Unit)? = null
+    var onSvg: ((String) -> Unit)? = null
+    var onError: ((String) -> Unit)? = null
+
+    @JavascriptInterface fun height(px: Int) { main.post { onHeight?.invoke(px) } }
+    @JavascriptInterface fun svg(markup: String) { main.post { onSvg?.invoke(markup) } }
+    @JavascriptInterface fun error(log: String) { main.post { onError?.invoke(log) } }
+}
+
+private class StemPageView(context: Context) : WebView(context) {
+    val bridge = StemBridge()
+}
+
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+@Composable
+private fun StemWebView(
+    html: String,
+    modifier: Modifier = Modifier,
+    reloadKey: Int = 0,
+    interactive: Boolean = false,
+    fill: Boolean = false,
+    keep: Boolean = true,
+    onSvg: ((String) -> Unit)? = null,
+    onError: ((String) -> Unit)? = null
+) {
+    val kept = keep && !fill
+    val cache = LocalChatWebViewCache.current
+    val slot = if (kept) keptWebViewSlot("stem") else null
+    var heightDp by remember(slot) { mutableIntStateOf(slot?.let { cache?.height(it) } ?: 200) }
+    val onHeight: (Int) -> Unit = { px ->
+        heightDp = px.coerceIn(48, 1200)
+        if (slot != null) cache?.setHeight(slot, heightDp)
+    }
+    KeptWebView(
+        part = "stem",
+        keep = kept,
+        factory = { ctx ->
+            StemPageView(ctx).apply {
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                isVerticalScrollBarEnabled = fill
+                isHorizontalScrollBarEnabled = fill
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                if (fill) {
+                    settings.setSupportZoom(true)
+                    settings.builtInZoomControls = true
+                    settings.displayZoomControls = false
+                }
+                webViewClient = RenderBundle.webViewClient(allowNetwork = false)
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    WebViewCompat.addDocumentStartJavaScript(this, NO_WEBRTC, setOf("*"))
+                }
+                addJavascriptInterface(this.bridge, "AG")
+                if (interactive && !fill) {
+                    setOnTouchListener { v, ev ->
+                        if (ev.actionMasked == MotionEvent.ACTION_DOWN) v.parent?.requestDisallowInterceptTouchEvent(true)
+                        false
+                    }
+                }
+            }
+        },
+        update = { wv ->
+            (wv as? StemPageView)?.bridge?.let {
+                it.onHeight = onHeight
+                it.onSvg = onSvg
+                it.onError = onError
+            }
+            val key = "$reloadKey:${html.hashCode()}:${html.length}"
+            if (wv.tag != key) {
+                wv.tag = key
+                wv.loadDataWithBaseURL(RenderBundle.BASE_URL, html, "text/html", "UTF-8", null)
+            } else {
+                wv.evaluateJavascript("try{__h()}catch(e){}", null)
+            }
+        },
+        modifier = if (fill) modifier.fillMaxSize() else modifier.fillMaxWidth().height(heightDp.dp)
+    )
+}
+
+// ---------------------------------------------------------------------------------------------- TikZ
+
+private object TikzQueue {
+    val mutex = Mutex()
+}
+
+@Composable
+private fun TikzBody(code: String, isDark: Boolean, onSvg: (String) -> Unit) {
+    val prepared = remember(code) { TikzSource.prepare(code) }
+    val cacheFile = remember(prepared) { File(RenderBundle.tikzCacheDir(), "${prepared.key}.svg") }
+    var svg by remember(prepared) { mutableStateOf<String?>(null) }
+    var phase by remember(prepared) { mutableStateOf("loading") }
+    var errorLog by remember(prepared) { mutableStateOf("") }
+    var retry by remember(prepared) { mutableIntStateOf(0) }
+    val result = remember(prepared, retry) { CompletableDeferred<Result<String>>() }
+
+    LaunchedEffect(prepared, retry) {
+        val cached = withContext(Dispatchers.IO) { cacheFile.takeIf { it.isFile }?.readText() }
+        if (cached != null) {
+            svg = cached
+            onSvg(cached)
+            phase = "done"
+            return@LaunchedEffect
+        }
+        phase = "queued"
+        TikzQueue.mutex.withLock {
+            phase = "compiling"
+            val r = withTimeoutOrNull(180_000) { result.await() }
+                ?: Result.failure(IllegalStateException("TeX took longer than 3 minutes. Simplify the picture (fewer samples / loops) and retry."))
+            r.onSuccess { markup ->
+                withContext(Dispatchers.IO) { runCatching { cacheFile.parentFile?.mkdirs(); cacheFile.writeText(markup) } }
+                svg = markup
+                onSvg(markup)
+                phase = "done"
+            }.onFailure {
+                errorLog = it.message.orEmpty()
+                phase = "error"
+            }
+        }
+    }
+
+    when (phase) {
+        "done" -> {
+            val html = remember(svg, isDark) { StemHtml.tikzSvgPage(svg.orEmpty(), isDark) }
+            StemWebView(html = html)
+        }
+        "compiling" -> Box(Modifier.fillMaxWidth()) {
+            val html = remember(prepared, isDark) { StemHtml.tikzCompilePage(prepared, isDark) }
+            StemWebView(
+                html = html,
+                keep = false,
+                onSvg = { result.complete(Result.success(it)) },
+                onError = { result.complete(Result.failure(IllegalStateException(it.ifBlank { "TeX failed without a log" }))) }
+            )
+            StemStatus("Compiling with TeX (first time takes a few seconds)...", Modifier.align(Alignment.BottomCenter))
+        }
+        "error" -> Column(Modifier.fillMaxWidth().padding(10.dp)) {
+            Text(
+                "Couldn't compile this TikZ picture",
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.error
+            )
+            Spacer(Modifier.height(6.dp))
+            SelectionContainer {
+                Text(
+                    errorLog.lines().takeLast(25).joinToString("\n"),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(8.dp)
+                )
+            }
+            TextButton(onClick = { retry++ }) { Text("Retry") }
+        }
+        "queued" -> StemStatus("Waiting for another TikZ picture to finish...", Modifier.padding(16.dp))
+        else -> Spacer(Modifier.height(80.dp))
+    }
+}
+
+@Composable
+private fun StemStatus(text: String, modifier: Modifier = Modifier) {
+    Row(modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = StemTerracotta)
+        Spacer(Modifier.width(8.dp))
+        Text(text, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+internal object TikzSource {
+    data class Prepared(
+        val body: String,
+        val packages: Map<String, String>,
+        val libraries: List<String>,
+        val preamble: String
+    ) {
+        val key: String by lazy {
+            val raw = body + "\u0000" + packages + "\u0000" + libraries + "\u0000" + preamble + "\u0000" + RenderBundle.BUNDLE_TAG
+            MessageDigest.getInstance("SHA-1").digest(raw.toByteArray()).joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    private val builtIn = setOf("tikz", "xcolor", "pgf")
+    private val usePackage = Regex("""^\\usepackage\s*(?:\[([^\]]*)\])?\s*\{([^\}]*)\}""")
+    private val useLibrary = Regex("""^\\usetikzlibrary\s*\{([^\}]*)\}""")
+
+    fun prepare(code: String): Prepared {
+        val packages = LinkedHashMap<String, String>()
+        val libraries = LinkedHashSet<String>()
+        val preamble = StringBuilder()
+        val body = StringBuilder()
+        for (raw in code.lines()) {
+            val line = raw.trim()
+            val up = usePackage.find(line)
+            val lib = useLibrary.find(line)
+            when {
+                up != null -> up.groupValues[2].split(',').map { it.trim() }.filter { it.isNotEmpty() && it !in builtIn }
+                    .forEach { packages[it] = up.groupValues[1].trim() }
+                lib != null -> lib.groupValues[1].split(',').map { it.trim() }.filter { it.isNotEmpty() }
+                    .forEach { libraries += it }
+                line.startsWith("\\documentclass") || line == "\\begin{document}" || line == "\\end{document}" -> Unit
+                line.startsWith("\\pgfplotsset") || line.startsWith("\\definecolor") || line.startsWith("\\newcommand") ||
+                    line.startsWith("\\renewcommand") || line.startsWith("\\ctikzset") -> preamble.append(raw).append('\n')
+                else -> body.append(raw).append('\n')
+            }
+        }
+        val all = body.toString() + preamble
+        fun need(pkg: String, vararg marks: String) {
+            if (marks.any { all.contains(it) }) packages.putIfAbsent(pkg, "")
+        }
+        need("circuitikz", "circuitikz", "\\ctikzset", "to[R", "to[C", "to[L", "to[battery", "to[V", "to[I")
+        need("pgfplots", "\\begin{axis}", "\\addplot", "\\pgfplotsset", "\\begin{semilogxaxis}", "\\begin{loglogaxis}", "\\begin{polaraxis}")
+        need("chemfig", "\\chemfig", "\\setchemfig", "\\schemestart")
+        need("tikz-cd", "\\begin{tikzcd}")
+        need("tikz-3dplot", "\\tdplot")
+        need("amsmath", "\\text{", "\\dfrac", "\\tfrac", "\\boxed", "\\begin{align", "\\binom", "\\operatorname")
+        need("amssymb", "\\mathbb", "\\therefore", "\\because", "\\checkmark")
+        if ("pgfplots" in packages && !preamble.contains("compat=")) preamble.insert(0, "\\pgfplotsset{compat=1.18}\n")
+        return Prepared(body.toString().trim(), packages, libraries.toList(), preamble.toString().trim())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- pages
+
+internal object StemHtml {
+
+    private fun js(s: String): String = JSONObject.quote(s)
+        .replace("</", "<\\/")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+
+    private fun attr(s: String): String = s.replace("&", "&amp;").replace("\"", "&quot;").replace("'", "&#39;")
+        .replace("<", "&lt;").replace(">", "&gt;")
+
+    private fun shell(isDark: Boolean, head: String, body: String, script: String): String {
+        val fg = if (isDark) "#ECECF1" else "#1A1A1A"
+        return """<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'self'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>try{localStorage.clear();sessionStorage.clear()}catch(e){}$NO_WEBRTC</script>
+<style>
+html,body{margin:0;padding:0;background:transparent;color:$fg;font:14px system-ui,-apple-system,sans-serif;overflow-x:hidden}
+#err{display:none;white-space:pre-wrap;color:#e5534b;font:12px/1.4 monospace;padding:8px 10px;margin:0}
+.paper{background:#fff;border-radius:10px}
+</style>
+$head
+</head><body>
+$body
+<pre id="err"></pre>
+<script>
+function __h(){try{AG.height(Math.ceil(document.body.getBoundingClientRect().height))}catch(e){}}
+function __fail(m){var e=document.getElementById('err');e.style.display='block';e.textContent=String(m&&m.message?m.message:m);__h();}
+window.addEventListener('error',function(ev){__fail(ev.message||'Script error')});
+window.addEventListener('load',__h);
+try{new ResizeObserver(__h).observe(document.body)}catch(e){}
+var CODE=${'$'}CODE;var DARK=$isDark;var FULL=${'$'}FULL;
+function __height(def){var m=CODE.match(/^\s*\/\/\s*height\s*[:=]\s*(\d+)/m);if(FULL)return Math.max(200,window.innerHeight-16);return m?Math.min(+m[1],900):def;}
+</script>
+$script
+</body></html>"""
+    }
+
+    fun page(kind: StemKind, code: String, isDark: Boolean, fullscreen: Boolean): String {
+        val html = when (kind) {
+            StemKind.CHEM -> shell(isDark, "", "", "")
+            StemKind.SMILES -> shell(
+                isDark,
+                """<script src="smiles/smiles-drawer.min.js"></script>
+<style>#wrap{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;padding:8px}figure{margin:0;text-align:center}figcaption{font-size:12.5px;opacity:.8;margin-top:2px}.bad{color:#e5534b;font:12px monospace;padding:6px}</style>""",
+                """<div id="wrap"></div>""",
+                """<script>
+(function(){
+ var lines=CODE.split('\n').map(function(s){return s.trim()}).filter(function(s){return s&&s.indexOf('//')!==0});
+ var W=Math.min(window.innerWidth-20,lines.length>1&&!FULL?260:420),H=Math.round(W*0.72);
+ var drawer=new SmilesDrawer.SvgDrawer({width:W,height:H});
+ var wrap=document.getElementById('wrap');
+ lines.forEach(function(line){
+  var sp=line.search(/\s/),smi=sp<0?line:line.slice(0,sp),cap=sp<0?'':line.slice(sp).trim();
+  var fig=document.createElement('figure');
+  var svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('width',W);svg.setAttribute('height',H);
+  fig.appendChild(svg);
+  if(cap){var c=document.createElement('figcaption');c.textContent=cap;fig.appendChild(c);}
+  wrap.appendChild(fig);
+  try{
+   SmilesDrawer.parse(smi,function(tree){try{drawer.draw(tree,svg,DARK?'dark':'light');}catch(e){bad(e)}__h();},bad);
+  }catch(e){bad(e)}
+  function bad(err){svg.remove();var p=document.createElement('div');p.className='bad';p.textContent='Invalid SMILES "'+smi+'": '+(err&&err.message?err.message:err);fig.insertBefore(p,fig.firstChild);__h();}
+ });
+ __h();
+})();
+</script>"""
+            )
+            StemKind.FUNCTION_PLOT -> {
+                val ink = if (isDark) "#c9c9d1" else "#333"
+                val grid = if (isDark) "rgba(255,255,255,.12)" else "rgba(0,0,0,.08)"
+                shell(
+                    isDark,
+                    """<script src="functionplot/function-plot.js"></script>
+<style>#plot{padding:6px 4px}
+.function-plot text{fill:$ink!important}
+.function-plot .domain,.function-plot .tick line{stroke:$ink!important}
+.function-plot .grid .tick line{stroke:$grid!important}
+.function-plot .title{fill:$ink!important}</style>""",
+                    """<div id="plot"></div>""",
+                    """<script>
+(function(){
+ var o;
+ try{o=JSON.parse(CODE)}catch(e){try{o=(new Function('return ('+CODE+')'))()}catch(e2){__fail('Not valid JSON: '+e.message);return;}}
+ if(Array.isArray(o))o={data:o};
+ if(!o.data&&(o.fn||o.fnType))o={data:[o]};
+ var W=window.innerWidth-12;
+ o.target='#plot';o.width=W;
+ if(FULL)o.height=Math.max(220,window.innerHeight-24);else if(!o.height)o.height=Math.round(Math.min(W*0.75,360));
+ if(o.grid===undefined)o.grid=true;
+ try{functionPlot(o)}catch(e){__fail(e)}
+ __h();
+})();
+</script>"""
+                )
+            }
+            StemKind.JSXGRAPH -> shell(
+                isDark,
+                """<link rel="stylesheet" href="jsxgraph/jsxgraph.css"><script src="jsxgraph/jsxgraphcore.js"></script>
+<style>#box{margin:6px auto;border:none}</style>""",
+                """<div id="box" class="jxgbox paper"></div>""",
+                """<script>
+(function(){
+ var W=window.innerWidth-12,H=__height(Math.min(W,380));
+ var box=document.getElementById('box');box.style.width=W+'px';box.style.height=H+'px';
+ var board=null;
+ if(!/initBoard\s*\(/.test(CODE)){
+  board=JXG.JSXGraph.initBoard('box',{boundingbox:[-6,6,6,-6],axis:true,keepAspectRatio:true,showCopyright:false,showNavigation:true,
+   pan:{enabled:true,needTwoFingers:true,needShift:false},zoom:{enabled:true,wheel:true,needShift:false,pinch:true}});
+ }
+ try{(new Function('JXG','board','{\n'+CODE+'\n}'))(JXG,board)}catch(e){__fail(e)}
+ __h();
+})();
+</script>"""
+            )
+            StemKind.MATTER -> shell(
+                isDark,
+                """<script src="matter/matter.min.js"></script><style>#stage{display:flex;justify-content:center;padding:6px}canvas{border-radius:10px;touch-action:none}</style>""",
+                """<div id="stage"></div>""",
+                """<script>
+(function(){
+ var W=window.innerWidth-12,H=__height(Math.round(Math.min(W*0.8,360)));
+ var stage=document.getElementById('stage');
+ if(/Engine\.create\s*\(/.test(CODE)){
+  try{(new Function('Matter','width','height','element','{\n'+CODE+'\n}'))(Matter,W,H,stage)}catch(e){__fail(e)}
+  __h();return;
+ }
+ var engine=Matter.Engine.create(),world=engine.world;
+ var render=Matter.Render.create({element:stage,engine:engine,
+  options:{width:W,height:H,wireframes:false,background:DARK?'#16161a':'#fafafa',pixelRatio:window.devicePixelRatio||1}});
+ var runner=Matter.Runner.create();
+ var mouse=Matter.Mouse.create(render.canvas);
+ Matter.Composite.add(world,Matter.MouseConstraint.create(engine,{mouse:mouse,constraint:{stiffness:0.2,render:{visible:false}}}));
+ render.mouse=mouse;
+ try{(new Function('Matter','engine','world','render','runner','width','height','{\n'+CODE+'\n}'))(Matter,engine,world,render,runner,W,H)}catch(e){__fail(e)}
+ Matter.Render.run(render);Matter.Runner.run(runner,engine);
+ __h();
+})();
+</script>"""
+            )
+            StemKind.TIKZ -> tikzCompilePage(TikzSource.prepare(code), isDark)
+        }
+        return html.replace("\$CODE", js(code)).replace("\$FULL", fullscreen.toString())
+    }
+
+    private fun tikzStyle(isDark: Boolean) = """<link rel="stylesheet" href="tikzjax/fonts.css">
+<style>#out{display:flex;justify-content:center;padding:10px;overflow-x:auto}#out svg{max-width:100%;height:auto}
+${if (isDark) "#out svg{filter:invert(.88) hue-rotate(180deg)}" else ""}</style>"""
+
+    fun tikzCompilePage(p: TikzSource.Prepared, isDark: Boolean): String {
+        val packages = JSONObject().apply { p.packages.forEach { (k, v) -> put(k, v) } }.toString()
+        val body = p.body.replace("</script", "<\\/script", ignoreCase = true)
+        return shell(
+            isDark,
+            tikzStyle(isDark) + """
+<script>var __log=[];console.log=function(){try{__log.push(Array.prototype.join.call(arguments,' '));if(__log.length>300)__log.shift();}catch(e){}};</script>
+<script src="tikzjax/tikzjax.js"></script>""",
+            """<div id="out"><script type="text/tikz" data-show-console="true" data-disable-cache="true"""" +
+                (if (p.packages.isNotEmpty()) """ data-tex-packages="${attr(packages)}"""" else "") +
+                (if (p.libraries.isNotEmpty()) """ data-tikz-libraries="${attr(p.libraries.joinToString(","))}"""" else "") +
+                (if (p.preamble.isNotEmpty()) """ data-add-to-preamble="${attr(p.preamble)}"""" else "") +
+                ">\n$body\n</script></div>",
+            """<script>
+document.addEventListener('tikzjax-load-finished',function(ev){var t=ev.target;if(t&&t.tagName&&t.tagName.toLowerCase()==='svg'){try{AG.svg(t.outerHTML)}catch(e){}}__h();});
+new MutationObserver(function(){if(document.querySelector('#out img')){try{AG.error(__log.slice(-60).join('\n'))}catch(e){}}}).observe(document.getElementById('out'),{childList:true,subtree:true});
+</script>"""
+        ).replace("\$CODE", js(p.body)).replace("\$FULL", "false")
+    }
+
+    fun tikzSvgPage(svg: String, isDark: Boolean): String =
+        shell(isDark, tikzStyle(isDark), """<div id="out">${safeSvg(svg)}</div>""", "")
+            .replace("\$CODE", "\"\"").replace("\$FULL", "false")
+
+    private fun safeSvg(svg: String): String = svg
+        .replace(Regex("(?is)<script\\b.*?</script\\s*>"), "")
+        .replace(Regex("(?is)<script\\b[^>]*/?>"), "")
+        .replace(Regex("(?is)<foreignObject\\b.*?</foreignObject\\s*>"), "")
+        .replace(Regex("(?is)<foreignObject\\b[^>]*/?>"), "")
+        .replace(Regex("(?i)\\son[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)"), "")
+        .replace(Regex("(?i)(href\\s*=\\s*[\"']?)\\s*javascript:"), "$1#")
+}
+
+// ---------------------------------------------------------------------------------------------- fullscreen
+
+@Composable
+private fun StemFullscreenDialog(kind: StemKind, code: String, html: String?, onCopy: () -> Unit, onDismiss: () -> Unit) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var restartKey by remember { mutableIntStateOf(0) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().systemBarsPadding()) {
+                Row(
+                    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Close") }
+                    Spacer(Modifier.width(6.dp))
+                    Text(kind.component.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    StemTabs(selectedTab) { selectedTab = it }
+                    Spacer(Modifier.width(4.dp))
+                    if (selectedTab == 0) StemIconButton(Icons.Outlined.RestartAlt, "Reload") { restartKey++ }
+                    StemIconButton(Icons.Outlined.ContentCopy, "Copy") { onCopy() }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                if (selectedTab == 0) {
+                    if (html != null) {
+                        StemWebView(html = html, reloadKey = restartKey, interactive = kind.interactive, fill = true)
+                    } else {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("The picture is still compiling...", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                } else {
+                    Box(Modifier.fillMaxSize().padding(12.dp)) { CodeBlock(code = code, language = kind.lang, modifier = Modifier.fillMaxSize()) }
+                }
+            }
+        }
+    }
+}
+
+/** Removes WebRTC from a render page (render blocks run code: a peer connection could send data out). */
+internal const val NO_WEBRTC =
+    "(function(){var n=['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','RTCSessionDescription','RTCIceCandidate'];for(var i=0;i<n.length;i++){try{Object.defineProperty(window,n[i],{value:undefined,writable:false,configurable:false})}catch(e){}}})();"

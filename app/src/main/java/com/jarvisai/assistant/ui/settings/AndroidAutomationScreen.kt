@@ -54,6 +54,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jarvisai.assistant.adb.AdbConnectManager
 import com.jarvisai.assistant.adb.AdbPairingService
+import com.jarvisai.assistant.adb.DeviceAccess
+import com.jarvisai.assistant.adb.RootShell
+import com.jarvisai.assistant.adb.ShizukuShell
 import com.jarvisai.assistant.security.JarvisDeviceAdminReceiver
 import com.jarvisai.assistant.service.JarvisAccessibilityService
 import com.jarvisai.assistant.ui.components.bouncyOverscroll
@@ -61,12 +64,24 @@ import com.jarvisai.assistant.ui.components.bouncyOverscroll
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AndroidAutomationScreen(
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenAdbConnect: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val adbDeviceState by AdbConnectManager.deviceState.collectAsState()
+    val accessMode by DeviceAccess.mode.collectAsState()
+    val shizukuStatus by ShizukuShell.status.collectAsState()
+    val rootState by RootShell.state.collectAsState()
     val adbConnected = adbDeviceState.isConnected
-    val adbStatus = adbDeviceState.statusMessage
+    val accessReady = when (accessMode) {
+        DeviceAccess.Mode.ADB -> adbConnected
+        DeviceAccess.Mode.SHIZUKU -> shizukuStatus.ready
+        DeviceAccess.Mode.ROOT -> rootState.check == RootShell.Check.GRANTED
+    }
+    val adbStatus = DeviceAccess.describe() + " • " + adbDeviceState.statusMessage
+    var enablingViaShell by remember { mutableStateOf(false) }
+    var shellError by remember { mutableStateOf<String?>(null) }
 
     var isAccessibilityActive by remember {
         mutableStateOf(
@@ -81,7 +96,9 @@ fun AndroidAutomationScreen(
 
     LaunchedEffect(Unit) {
         AdbConnectManager.init(context)
+        DeviceAccess.init(context)
         AdbConnectManager.checkAdbInstalled()
+        ShizukuShell.refresh()
         isAccessibilityActive = JarvisAccessibilityService.isAccessibilityEnabled(context)
     }
 
@@ -188,6 +205,28 @@ fun AndroidAutomationScreen(
                         ) {
                             Text("Configure Accessibility Service", fontWeight = FontWeight.SemiBold)
                         }
+                        if (!isAccessibilityActive && accessReady) {
+                            OutlinedButton(
+                                enabled = !enablingViaShell,
+                                onClick = {
+                                    enablingViaShell = true
+                                    shellError = null
+                                    scope.launch {
+                                        val res = AdbConnectManager.unblockAndEnableAccessibility(context)
+                                        res.onFailure { shellError = it.message ?: "Auto-enable failed" }
+                                        isAccessibilityActive = JarvisAccessibilityService.isAccessibilityEnabled(context)
+                                        enablingViaShell = false
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(if (enablingViaShell) "Enabling via ${accessMode.label}..." else "Enable via ${accessMode.label}")
+                            }
+                            shellError?.let {
+                                Text(it, style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFFF87171)))
+                            }
+                        }
                     }
                 }
             }
@@ -258,6 +297,15 @@ fun AndroidAutomationScreen(
                                 Icon(Icons.Default.DeveloperMode, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Refresh ADB", fontSize = 12.sp)
+                            }
+                        }
+                        if (onOpenAdbConnect != null) {
+                            OutlinedButton(
+                                onClick = onOpenAdbConnect,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Configure ADB / Shizuku / Root (${accessMode.label})", fontSize = 12.sp)
                             }
                         }
                     }

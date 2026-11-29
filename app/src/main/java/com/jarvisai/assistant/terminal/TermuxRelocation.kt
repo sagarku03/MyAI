@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit
 object TermuxRelocation {
     private const val TAG = "TermuxRelocation"
     const val TERMUX_PACKAGE = "com.termux"
+    private const val FAST_RELOCATOR_MARKER = "agentra-relocate-debs/1"
 
     /** All 10-byte legacy/upstream Termux package names we can relocate byte-for-byte into `ai.agentra`. */
     private val SOURCE_PACKAGES = listOf("com.termux", "ai.antigem", "ai.antidev")
@@ -370,6 +371,8 @@ object TermuxRelocation {
 
     internal fun relocateScript(prefix: String, pkg: String): String {
         val skipped = SKIPPED_EXTENSIONS.joinToString("|") { "*.$it" }
+        val fastKeep = KEPT_SUFFIXES.joinToString(" ") { "--keep '${String(it, Charsets.US_ASCII)}'" }
+        val fastSkip = SKIPPED_EXTENSIONS.joinToString(",")
         val oldRegex = TERMUX_PACKAGE.replace(".", "\\.")
         val placeholder = "\\x01" + TERMUX_PACKAGE.drop(1)
         val sedProg = KEPT_SUFFIXES.joinToString("") { b ->
@@ -387,6 +390,10 @@ object TermuxRelocation {
             |umask 022
             |TMP="${'$'}{TMPDIR:-$prefix/tmp}"
             |SED_PROG='$sedProg'
+            |FAST='$prefix/bin/agy_ide_bridge'
+            |if [ -x "${'$'}FAST" ] && grep -qa '$FAST_RELOCATOR_MARKER' "${'$'}FAST" 2>/dev/null; then
+            |    exec "${'$'}FAST" relocate-debs --from "${'$'}OLD" --to "${'$'}NEW" $fastKeep --skip-ext '$fastSkip' "${'$'}@"
+            |fi
             |APT_MODE=0
             |[ "${'$'}{1:-}" = "--apt" ] && APT_MODE=1
             |

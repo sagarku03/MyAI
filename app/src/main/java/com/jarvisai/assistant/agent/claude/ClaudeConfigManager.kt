@@ -90,6 +90,21 @@ object ClaudeConfigManager {
         }
     }
 
+    suspend fun updatePreferences(
+        context: Context,
+        selectedModel: String = _settings.value.selectedModel,
+        thinkingBudgetTokens: Int = _settings.value.thinkingBudgetTokens,
+        autoApproveBashInSession: Boolean = _settings.value.autoApproveBashInSession
+    ) = withContext(Dispatchers.IO) {
+        val updated = _settings.value.copy(
+            selectedModel = selectedModel,
+            thinkingBudgetTokens = thinkingBudgetTokens,
+            autoApproveBashInSession = autoApproveBashInSession
+        )
+        _settings.value = updated
+        persistToDisk(context, updated)
+    }
+
     private fun persistToDisk(context: Context, state: ClaudeSettingsState) {
         try {
             val homeDir = LocalEnvironmentManager.getHomeDir(context)

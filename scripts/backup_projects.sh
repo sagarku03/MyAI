@@ -1,202 +1,266 @@
-#!/usr/bin/env bash
-# ==============================================================================
-# MyAI / Jarvis AI — Git-Aware Coding Workspace Disaster Recovery Backup
-# Scans $HOME for coding workspaces, strips heavy build/cache artifacts in git
-# mode, and writes resilient archives to /sdcard/Download/MyAI/backups.
-# ==============================================================================
-
+#!/data/data/ai.agentra/files/usr/bin/bash
+# If invoked by a different shell or missing shebang interpreter, auto-detect and switch to bash
 if [ -z "${BASH_VERSION:-}" ]; then
-    if [ -x "/data/data/com.termux/files/usr/bin/bash" ]; then
-        exec "/data/data/com.termux/files/usr/bin/bash" "$0" "$@"
-    elif [ -n "${PREFIX:-}" ] && [ -x "${PREFIX}/bin/bash" ]; then
-        exec "${PREFIX}/bin/bash" "$0" "$@"
+    if [ -n "${PREFIX:-}" ] && [ -x "$PREFIX/bin/bash" ]; then
+        exec "$PREFIX/bin/bash" "$0" "$@"
+    elif [ -x "/data/data/ai.agentra/files/usr/bin/bash" ]; then
+        exec "/data/data/ai.agentra/files/usr/bin/bash" "$0" "$@"
     elif command -v bash >/dev/null 2>&1; then
-        exec "$(command -v bash)" "$0" "$@"
+        exec bash "$0" "$@"
     fi
 fi
 
+# ==============================================================================
+# Agentra IDE & AGY Projects Backup Packager
+# ==============================================================================
 set -euo pipefail
 
-export PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
-export HOME="${HOME:-/data/data/com.termux/files/home}"
-export TMPDIR="${TMPDIR:-${PREFIX}/tmp}"
+PREFIX_DIR="${PREFIX:-/data/data/ai.agentra/files/usr}"
+HOME_DIR="${HOME:-/data/data/ai.agentra/files/home}"
+TMP_ROOT="${TMPDIR:-${PREFIX_DIR}/tmp}"
+mkdir -p "$TMP_ROOT"
 
-BACKUP_MODE="git"
-CUSTOM_BACKUP_DIR="/sdcard/Download/MyAI/backups"
-SPECIFIC_PROJECT=""
-
-usage() {
-    cat <<EOF
-Usage: $(basename "$0") [OPTIONS]
-
-Backs up coding projects in \$HOME to /sdcard/Download/MyAI/backups.
-
-Options:
-  --mode <git|full>     'git' excludes node_modules/build/.gradle/.git/objects (default: git)
-  --dest <path>         Custom destination directory (default: /sdcard/Download/MyAI/backups)
-  --project <name>      Backup only a specific project directory under \$HOME
-  -h, --help            Display this help message
-EOF
-}
-
-while [ $# -gt 0 ]; do
-    case "$1" in
-        --mode)
-            BACKUP_MODE="${2:-git}"
-            shift 2
-            ;;
-        --dest)
-            CUSTOM_BACKUP_DIR="$2"
-            shift 2
-            ;;
-        --project)
-            SPECIFIC_PROJECT="$2"
-            shift 2
-            ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        *)
-            echo "[ERROR] Unknown argument: $1" >&2
-            usage
-            exit 1
-            ;;
-    esac
-done
-
-# Ensure Scoped-Storage resilient destination exists with fallback
-if ! mkdir -p "${CUSTOM_BACKUP_DIR}" 2>/dev/null; then
-    CUSTOM_BACKUP_DIR="${HOME}/MyAI_Backups/projects"
-    mkdir -p "${CUSTOM_BACKUP_DIR}"
+BACKUP_DIR="/sdcard/Download/Agentra/backups"
+TIMESTAMP="$(date +"%Y-%m-%d-%H-%M-%S")"
+ZIP_BASENAME="projects_backup_${TIMESTAMP}.zip"
+OUTPUT_ZIP="${1:-${BACKUP_DIR}/${ZIP_BASENAME}}"
+if [ -z "$OUTPUT_ZIP" ]; then
+    OUTPUT_ZIP="${BACKUP_DIR}/${ZIP_BASENAME}"
 fi
-mkdir -p "${TMPDIR}"
+BACKUP_MODE="${2:-git}" # "git" (exclude ignored/node_modules) or "full" (raw exact archive)
+shift 2 || true
 
-TIMESTAMP="$(date +"%Y%m%d_%H%M%S")"
-ARCHIVE_NAME="projects_backup_${TIMESTAMP}.zip"
-ARCHIVE_PATH="${CUSTOM_BACKUP_DIR}/${ARCHIVE_NAME}"
-MANIFEST_FILE="${TMPDIR}/myai_backup_manifest_${TIMESTAMP}.json"
+echo "================================================"
+echo "       Agentra Projects Backup Packager         "
+echo "================================================"
+echo "Output Archive : $OUTPUT_ZIP"
+echo "Backup Mode    : $BACKUP_MODE (git-aware / full)"
+echo "Temp Dir       : $TMP_ROOT"
+echo "Timestamp      : $TIMESTAMP"
+echo "================================================"
 
-# Discover candidate project directories in $HOME
-declare -a PROJECT_DIRS=()
+RAW_PATHS=()
 
-if [ -n "${SPECIFIC_PROJECT}" ]; then
-    if [ -d "${HOME}/${SPECIFIC_PROJECT}" ]; then
-        PROJECT_DIRS+=("${SPECIFIC_PROJECT}")
-    else
-        echo "[ERROR] Project directory '${HOME}/${SPECIFIC_PROJECT}' does not exist." >&2
-        exit 1
+# Collect project paths from remaining arguments or file
+if [ $# -ge 2 ] && [ "$1" = "--paths-file" ]; then
+    PATHS_FILE="$2"
+    if [ -f "$PATHS_FILE" ]; then
+        while IFS= read -r line || [ -n "$line" ]; do
+            line="$(echo "$line" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            if [ -n "$line" ]; then
+                RAW_PATHS+=("$line")
+            fi
+        done < "$PATHS_FILE"
     fi
 else
-    while IFS= read -r -d '' dir_path; do
-        dir_name="$(basename "${dir_path}")"
-        case "${dir_name}" in
-            .*|storage|downloads|MyAI_Backups|tmp)
-                continue
-                ;;
-        esac
-        PROJECT_DIRS+=("${dir_name}")
-    done < <(find "${HOME}" -mindepth 1 -maxdepth 1 -type d -print0 2>/dev/null || true)
-fi
-
-if [ "${#PROJECT_DIRS[@]}" -eq 0 ]; then
-    echo "[WARN] No project directories found under ${HOME} to back up."
-    exit 0
-fi
-
-# Generate JSON metadata manifest for restoration integrity
-{
-    printf "{\n"
-    printf '  "timestamp": "%s",\n' "${TIMESTAMP}"
-    printf '  "mode": "%s",\n' "${BACKUP_MODE}"
-    printf '  "homeDir": "%s",\n' "${HOME}"
-    printf '  "projectCount": %d,\n' "${#PROJECT_DIRS[@]}"
-    printf '  "projects": [\n'
-    for i in "${!PROJECT_DIRS[@]}"; do
-        proj="${PROJECT_DIRS[$i]}"
-        git_branch=""
-        git_remote=""
-        if [ -d "${HOME}/${proj}/.git" ] && command -v git >/dev/null 2>&1; then
-            git_branch="$(git -C "${HOME}/${proj}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "unknown")"
-            git_remote="$(git -C "${HOME}/${proj}" config --get remote.origin.url 2>/dev/null || echo "")"
+    for arg in "$@"; do
+        if [ -n "$arg" ]; then
+            RAW_PATHS+=("$arg")
         fi
-        comma=","
-        if [ "$i" -eq $(( ${#PROJECT_DIRS[@]} - 1 )) ]; then
-            comma=""
-        fi
-        printf '    {"name": "%s", "gitBranch": "%s", "gitRemote": "%s"}%s\n' \
-            "${proj}" "${git_branch}" "${git_remote}" "${comma}"
     done
-    printf "  ]\n}\n"
-} > "${MANIFEST_FILE}"
+fi
 
-echo "=================================================================="
-echo " MyAI Workspace Disaster Recovery Backup"
-echo " Source Home : ${HOME}"
-echo " Mode        : ${BACKUP_MODE}"
-echo " Projects    : ${PROJECT_DIRS[*]}"
-echo " Destination : ${ARCHIVE_PATH}"
-echo "=================================================================="
+STAGE_DIR="${TMP_ROOT}/agentra_project_stage_${TIMESTAMP}_$$"
+rm -rf "$STAGE_DIR"
+mkdir -p "$STAGE_DIR/projects"
 
-cd "${HOME}"
-cp -f "${MANIFEST_FILE}" "${HOME}/.myai_backup_manifest.json"
+# Use Python helper to normalize paths, filter out $HOME/root, detect hierarchies, and build manifest
+MANIFEST_FILE="$STAGE_DIR/agentra_project_manifest.json"
 
-if command -v zip >/dev/null 2>&1; then
-    if [ "${BACKUP_MODE}" = "git" ]; then
-        zip -r -q "${ARCHIVE_PATH}" ".myai_backup_manifest.json" "${PROJECT_DIRS[@]}" \
-            -x "*/node_modules/*" \
-            -x "*/.gradle/*" \
-            -x "*/build/*" \
-            -x "*/.cache/*" \
-            -x "*/venv/*" \
-            -x "*/.venv/*" \
-            -x "*/__pycache__/*" \
-            -x "*/target/*" \
-            -x "*/.next/*" \
-            -x "*/dist/*" \
-            -x "*/.git/objects/pack/*"
-    else
-        zip -r -q "${ARCHIVE_PATH}" ".myai_backup_manifest.json" "${PROJECT_DIRS[@]}"
-    fi
-elif command -v python3 >/dev/null 2>&1; then
-    python3 - "${ARCHIVE_PATH}" "${BACKUP_MODE}" ".myai_backup_manifest.json" "${PROJECT_DIRS[@]}" <<'PYEOF'
+python3 - <<PYEOF
 import os
 import sys
-import zipfile
+import json
+import shutil
+import subprocess
 
-archive_path = sys.argv[1]
-mode = sys.argv[2]
-items = sys.argv[3:]
+raw_paths = ${RAW_PATHS[@]+$(printf '%s\n' "${RAW_PATHS[@]}" | python3 -c 'import sys, json; print(json.dumps([l.strip() for l in sys.stdin if l.strip()]))')}
+home_dir = os.path.abspath("$HOME_DIR")
+stage_dir = "$STAGE_DIR"
+backup_mode = "$BACKUP_MODE"
+manifest_file = "$MANIFEST_FILE"
+timestamp = "$TIMESTAMP"
 
-EXCLUDED_DIRS = {
-    "node_modules", ".gradle", "build", ".cache",
-    "venv", ".venv", "__pycache__", "target", ".next", "dist"
+# 1. Normalize and filter paths (Exclude $HOME, /, /data/data/ai.agentra/files, empty)
+valid_paths = set()
+for p in raw_paths:
+    p = os.path.expanduser(p).strip()
+    if not p:
+        continue
+    abs_p = os.path.abspath(p)
+    # Exclude root directory and $HOME itself
+    if abs_p in ("/", home_dir, os.path.dirname(home_dir)):
+        print(f"⚠️ Skipping root/home path '{abs_p}' (Project backups must be specific project folders).")
+        continue
+    if os.path.isdir(abs_p):
+        valid_paths.add(abs_p)
+
+if not valid_paths:
+    print("❌ Error: No valid project directories selected for backup.")
+    sys.exit(1)
+
+# Sort paths by length so ancestors come first
+sorted_paths = sorted(list(valid_paths), key=lambda x: (len(x.split(os.sep)), x))
+
+# Determine roots vs nested paths
+packaged_roots = [] # List of (root_path, safe_subdir)
+manifest_entries = []
+
+for idx, p in enumerate(sorted_paths, 1):
+    proj_name = os.path.basename(p.rstrip(os.sep)) or f"project_{idx}"
+
+    # Check if p is inside an already packaged root
+    parent_root = None
+    for r_path, r_subdir in packaged_roots:
+        if p.startswith(r_path + os.sep):
+            parent_root = (r_path, r_subdir)
+            break
+
+    if parent_root:
+        # Child project is already inside parent_root
+        r_path, r_subdir = parent_root
+        rel_subpath = os.path.relpath(p, r_path)
+        backup_subpath = os.path.join("projects", r_subdir, rel_subpath)
+        print(f"  • Project '{proj_name}' ({p}) is inside already selected parent '{os.path.basename(r_path)}'.")
+        print(f"    -> Referencing within parent archive at '{backup_subpath}' without duplicate copy.")
+        manifest_entries.append({
+            "name": proj_name,
+            "original_path": p,
+            "backup_subpath": backup_subpath,
+            "parent_root": r_path
+        })
+    else:
+        # Independent root project
+        safe_subdir = f"proj_{len(packaged_roots) + 1}_{proj_name}"
+        target_stage_proj = os.path.join(stage_dir, "projects", safe_subdir)
+        os.makedirs(target_stage_proj, exist_ok=True)
+        packaged_roots.append((p, safe_subdir))
+
+        print(f"  • Packaging independent project [{len(packaged_roots)}] '{proj_name}' from '{p}'...")
+
+        if backup_mode == "git" and os.path.isdir(os.path.join(p, ".git")):
+            print("      Using git-aware packaging (excluding gitignore & untracked ignored items)...")
+            try:
+                # Use git ls-files to copy only tracked + non-ignored files
+                git_proc = subprocess.Popen(
+                    ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+                    cwd=p,
+                    stdout=subprocess.PIPE
+                )
+                tar_create = subprocess.Popen(
+                    ["tar", "--null", "-T", "-", "-cf", "-"],
+                    cwd=p,
+                    stdin=git_proc.stdout,
+                    stdout=subprocess.PIPE
+                )
+                tar_extract = subprocess.Popen(
+                    ["tar", "-xf", "-"],
+                    cwd=target_stage_proj,
+                    stdin=tar_create.stdout
+                )
+                git_proc.stdout.close()
+                tar_create.stdout.close()
+                tar_extract.communicate()
+            except Exception as e:
+                print(f"      Git archive pipe fallback: {e}")
+                # Fallback copy
+                shutil.copytree(p, target_stage_proj, symlinks=True, dirs_exist_ok=True)
+
+            # Copy essential .git config, HEAD, and refs metadata
+            git_dir = os.path.join(p, ".git")
+            stage_git_dir = os.path.join(target_stage_proj, ".git")
+            os.makedirs(stage_git_dir, exist_ok=True)
+            for meta_f in ("config", "HEAD", "description"):
+                src_f = os.path.join(git_dir, meta_f)
+                if os.path.isfile(src_f):
+                    shutil.copy2(src_f, stage_git_dir)
+            refs_dir = os.path.join(git_dir, "refs")
+            if os.path.isdir(refs_dir):
+                shutil.copytree(refs_dir, os.path.join(stage_git_dir, "refs"), symlinks=True, dirs_exist_ok=True)
+        elif backup_mode == "git":
+            print("      Non-git directory: copying with exclusion of node_modules and build caches...")
+            def ignore_patterns(src, names):
+                ignored = set()
+                for name in names:
+                    if name in ("node_modules", ".venv", "venv", "__pycache__", ".next", ".turbo", ".gradle", "target", "build", ".cache"):
+                        ignored.add(name)
+                    elif name.endswith((".sock", ".pyc", ".log")):
+                        ignored.add(name)
+                return ignored
+            shutil.copytree(p, target_stage_proj, symlinks=True, ignore=ignore_patterns, dirs_exist_ok=True)
+        else:
+            print("      Full raw archive: copying all files, symlinks and permissions...")
+            shutil.copytree(p, target_stage_proj, symlinks=True, dirs_exist_ok=True)
+
+        manifest_entries.append({
+            "name": proj_name,
+            "original_path": p,
+            "backup_subpath": os.path.join("projects", safe_subdir)
+        })
+
+manifest = {
+    "version": 1,
+    "timestamp": timestamp,
+    "backup_mode": backup_mode,
+    "total_projects": len(manifest_entries),
+    "projects": manifest_entries
 }
 
-with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-    for item in items:
-        if os.path.isfile(item):
-            zf.write(item, item)
-            continue
-        for root, dirs, files in os.walk(item):
-            if mode == "git":
-                dirs[:] = [
-                    d for d in dirs
-                    if d not in EXCLUDED_DIRS and not (root.endswith(".git/objects") and d == "pack")
-                ]
-            for f in files:
-                full_path = os.path.join(root, f)
-                if os.path.islink(full_path):
-                    continue
-                zf.write(full_path, os.path.relpath(full_path, "."))
+with open(manifest_file, "w", encoding="utf-8") as f:
+    json.dump(manifest, f, indent=2)
+
+print(f"\n✅ Successfully prepared {len(manifest_entries)} projects for packaging.")
 PYEOF
-else
-    rm -f "${HOME}/.myai_backup_manifest.json" "${MANIFEST_FILE}"
-    echo "[ERROR] Neither 'zip' nor 'python3' is available to create the backup archive." >&2
-    exit 1
-fi
 
-rm -f "${HOME}/.myai_backup_manifest.json" "${MANIFEST_FILE}"
+echo ""
+echo "[2/3] Compressing into zip archive..."
+TEMP_ZIP="${TMP_ROOT}/agentra_projects_bundle_${TIMESTAMP}_$$.zip"
+rm -f "$TEMP_ZIP"
 
-ARCHIVE_SIZE="$(wc -c < "${ARCHIVE_PATH}" | tr -d ' ')"
-echo "[OK] Workspace backup completed: ${ARCHIVE_PATH} (${ARCHIVE_SIZE} bytes)"
+TOTAL_ITEMS=$( { find "$STAGE_DIR" 2>/dev/null || true; } | wc -l)
+TOTAL_ITEMS=$((TOTAL_ITEMS + 0))
+
+(
+    cd "$STAGE_DIR"
+    ZIP_CMD=(zip -r -y "$TEMP_ZIP" .)
+    { "${ZIP_CMD[@]}" 2>/dev/null || true; } | awk -v total="$TOTAL_ITEMS" '
+    BEGIN {
+        cols = 12;
+        count = 0;
+    }
+    /^  adding: / {
+        count++;
+        pct = (total > 0) ? int(count * 100 / total) : 0;
+        if (pct > 100) pct = 100;
+        if (count % 20 == 0 || count == total || pct == 100) {
+            filled = int(pct * cols / 100);
+            bar = "";
+            for (i = 0; i < filled; i++) bar = bar "=";
+            if (filled < cols) {
+                bar = bar ">";
+                for (i = length(bar); i < cols; i++) bar = bar " ";
+            }
+            printf("\r\033[K [\033[32m%s\033[0m] \033[1;33m%3d%%\033[0m (%d/%d)", bar, pct, count, total);
+            fflush();
+        }
+    }
+    END {
+        bar = "";
+        for (i = 0; i < cols; i++) bar = bar "=";
+        printf("\r\033[K [\033[32m%s\033[0m] \033[1;32m100%%\033[0m (%d/%d)\n", bar, count, count);
+    }
+    '
+)
+
+echo "[3/3] Saving final archive to storage..."
+mkdir -p "$(dirname "$OUTPUT_ZIP")"
+cp "$TEMP_ZIP" "$OUTPUT_ZIP"
+rm -f "$TEMP_ZIP"
+rm -rf "$STAGE_DIR"
+
+ARCHIVE_SIZE=$(du -h "$OUTPUT_ZIP" 2>/dev/null | cut -f1 || echo "unknown")
+echo ""
+echo "🎉 Projects Backup Complete!"
+echo "      ✅ Archive Size : $ARCHIVE_SIZE"
+echo "      ✅ Saved to     : $OUTPUT_ZIP"
+echo "STATUS_SUCCESS"

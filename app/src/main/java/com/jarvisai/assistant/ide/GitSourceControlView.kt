@@ -120,10 +120,23 @@ fun GitSourceControlView(
                         gitStatus = GitStatusResponse(branch = "unavailable", unstagedFiles = emptyList())
                     }
                     statusRes.exitCode != 0 -> {
-                        statusError = statusRes.output.lines().firstOrNull()?.take(140)
-                            ?.ifBlank { "git status failed (exit ${statusRes.exitCode})" }
-                            ?: "git status failed (exit ${statusRes.exitCode})"
-                        gitStatus = GitStatusResponse()
+                        val bridgeStatus = withContext(Dispatchers.IO) {
+                            com.jarvisai.assistant.data.daemon.GitApiClient.getStatus(workDir)
+                        }
+                        if (bridgeStatus != null && bridgeStatus.isGitRepo && bridgeStatus.error.isNullOrBlank()) {
+                            isRepoInitialized = true
+                            gitStatus = GitStatusResponse(
+                                branch = bridgeStatus.branch,
+                                stagedFiles = bridgeStatus.stagedFiles.map { "${it.status}  ${it.path}" },
+                                unstagedFiles = bridgeStatus.unstagedFiles.map { "${it.status}  ${it.path}" },
+                                untrackedFiles = bridgeStatus.untrackedFiles.map { "?? ${it.path}" }
+                            )
+                        } else {
+                            statusError = statusRes.output.lines().firstOrNull()?.take(140)
+                                ?.ifBlank { "git status failed (exit ${statusRes.exitCode})" }
+                                ?: "git status failed (exit ${statusRes.exitCode})"
+                            gitStatus = GitStatusResponse()
+                        }
                     }
                     else -> {
                         isRepoInitialized = true

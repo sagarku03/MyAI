@@ -828,6 +828,69 @@ class AppUpdateManager(
         }
     }
 
+    fun installApkWithStatus(context: Context, file: File): Boolean {
+        if (!file.exists()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            openUnknownSourcesSettings(context)
+            return false
+        }
+        return runCatching {
+            installApk(context, file)
+            true
+        }.getOrDefault(false)
+    }
+
+    suspend fun findChrootBuild(): Result<String> = withContext(Dispatchers.IO) {
+        val releases = listOf(
+            "https://github.com/sagarku03/MyAI/releases/download/${CURRENT_VERSION_TAG}/Agentra-${CURRENT_VERSION_TAG}-chroot.apk",
+            "https://github.com/Santoshkurmi/antigem/releases/download/${CURRENT_VERSION_TAG}/AntiGem-${CURRENT_VERSION_TAG}-chroot.apk"
+        )
+        runCatching {
+            val found = releases.firstOrNull { url ->
+                runCatching {
+                    client.newCall(Request.Builder().url(url).head().build()).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+            }
+            found ?: throw IllegalStateException("Chroot APK build is not published on GitHub yet. Open the releases page to check.")
+        }
+    }
+
+    suspend fun downloadApkFile(
+        context: Context,
+        downloadUrl: String,
+        onProgress: (Float, Long, Long) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        var target: File? = null
+        runCatching {
+            val req = Request.Builder().url(downloadUrl).header("User-Agent", "Agentra-Updater/${BuildConfig.VERSION_NAME}").build()
+            downloadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("Download failed: HTTP ${resp.code}")
+                val body = resp.body ?: throw IOException("Empty download body")
+                val total = body.contentLength()
+                val apkFile = File(context.cacheDir, "agentra_chroot_update_${System.currentTimeMillis()}.apk")
+                target = apkFile
+                body.byteStream().use { input ->
+                    apkFile.outputStream().use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        var done = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            done += n
+                            val pct = if (total > 0) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                            withContext(Dispatchers.Main) { onProgress(pct, done, total) }
+                        }
+                        output.flush()
+                    }
+                }
+                apkFile
+            }
+        }.onFailure {
+            target?.delete()
+        }
+    }
+
     fun installApk(context: Context, file: File) {
         if (!file.exists()) {
             throw IllegalStateException("Update APK file not found on device.")

@@ -3,6 +3,7 @@ import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesS
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.google.devtools.ksp)
     alias(libs.plugins.secrets)
     alias(libs.plugins.google.services)
@@ -44,6 +45,8 @@ android {
         buildConfigField("boolean", "IS_NATIVE_TERMUX_PATH", isTermuxMode.toString())
         buildConfigField("boolean", "IS_TERMUX_FLAVOR", isTermuxMode.toString())
         buildConfigField("boolean", "IS_SHARED_USER_ID", isSharedUidMode.toString())
+        buildConfigField("String", "TARGET_ABI", "\"arm64\"")
+        buildConfigField("boolean", "HAS_CHROOT", "true")
     }
 
     signingConfigs {
@@ -230,6 +233,11 @@ dependencies {
     // --- Wire Protobuf & gRPC Runtime ---
     implementation(libs.wire.runtime)
     implementation(libs.wire.grpc.client)
+    implementation(libs.kotlinx.serialization.json)
+
+    // --- Shizuku Privileged Shell ---
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
 
     // --- Cactus Compute Official Android On-Device SDK (arm64 libcactus.so JNI) ---
     implementation(libs.cactus.compute)
@@ -289,16 +297,111 @@ abstract class TermuxAmAssetTask : DefaultTask() {
     }
 }
 
+abstract class XzBridgeAssetTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val rawBridge: RegularFileProperty
+
+    @get:Input
+    abstract val assetFileName: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun compress() {
+        val bin = outputDir.get().asFile.resolve("bin")
+        bin.deleteRecursively()
+        bin.mkdirs()
+        val out = File(bin, assetFileName.get())
+        val xz = ProcessBuilder("xz", "-6", "-T1", "-c", rawBridge.get().asFile.absolutePath)
+            .redirectOutput(out)
+            .redirectError(ProcessBuilder.Redirect.INHERIT)
+            .start()
+        if (xz.waitFor() != 0) throw GradleException("xz failed to compress ${rawBridge.get().asFile}")
+    }
+}
+
+val syncBridgeVersion by tasks.registering(Copy::class) {
+    from(rootProject.file("version.json"))
+    into(rootProject.file("agy_ide_bridge/pkg/buildinfo"))
+}
+tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(syncBridgeVersion) }
+
+val agyIdeBridgeRaw = layout.buildDirectory.file("intermediates/agyIdeBridge/agy_ide_bridge")
+val buildAgyIdeBridge = tasks.register<Exec>("buildAgyIdeBridge") {
+    dependsOn(syncBridgeVersion)
+    val bridgeSourceDir = rootProject.file("agy_ide_bridge")
+    val rawFile = agyIdeBridgeRaw.get().asFile
+    inputs.files(fileTree(bridgeSourceDir) { exclude("bin/**") })
+    outputs.file(rawFile)
+    doFirst { rawFile.parentFile.mkdirs() }
+    workingDir = bridgeSourceDir
+    environment("GOOS", "android")
+    environment("GOARCH", "arm64")
+    environment("CGO_ENABLED", "0")
+    commandLine("go", "build", "-ldflags=-s -w", "-o", rawFile.absolutePath, "main.go")
+}
+
+val agyIdeBridgeLinuxRaw = layout.buildDirectory.file("intermediates/agyIdeBridge/agy_ide_bridge_linux")
+val buildAgyIdeBridgeLinux = tasks.register<Exec>("buildAgyIdeBridgeLinux") {
+    dependsOn(syncBridgeVersion)
+    val bridgeSourceDir = rootProject.file("agy_ide_bridge")
+    val rawFile = agyIdeBridgeLinuxRaw.get().asFile
+    inputs.files(fileTree(bridgeSourceDir) { exclude("bin/**") })
+    outputs.file(rawFile)
+    doFirst { rawFile.parentFile.mkdirs() }
+    workingDir = bridgeSourceDir
+    environment("GOOS", "linux")
+    environment("GOARCH", "arm64")
+    environment("CGO_ENABLED", "0")
+    commandLine("go", "build", "-ldflags=-s -w", "-o", rawFile.absolutePath, "main.go")
+}
+
+val copyScriptsToAssets by tasks.registering(Sync::class) {
+    from(rootProject.file("scripts/backup_bootstrap.sh")) { rename { "backup_bootstrap" } }
+    from(rootProject.file("scripts/backup_chats.sh")) { rename { "backup_chats" } }
+    from(rootProject.file("scripts/restore_chats.sh")) { rename { "restore_chats" } }
+    from(rootProject.file("scripts/backup_projects.sh")) { rename { "backup_projects" } }
+    from(rootProject.file("scripts/restore_projects.sh")) { rename { "restore_projects" } }
+    from(rootProject.file("scripts/git_clone.sh")) { rename { "git_clone" } }
+    into(layout.buildDirectory.dir("generated/scriptAssets/bin"))
+}
+android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/scriptAssets").get().asFile)
+tasks.named("preBuild").configure { dependsOn(copyScriptsToAssets) }
+
+val bundleExtensionDocs by tasks.registering(Sync::class) {
+    from(rootProject.file("extension_docs"))
+    into(layout.buildDirectory.dir("generated/extensionDocAssets/extension-docs"))
+}
+android.sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/extensionDocAssets").get().asFile)
+tasks.named("preBuild").configure { dependsOn(bundleExtensionDocs) }
+
 androidComponents {
     onVariants { variant ->
+        val capName = variant.name.replaceFirstChar { it.uppercase() }
         val amBuildType = if (variant.buildType == "release") "release" else "debug"
         val termuxAmTask = tasks.register<TermuxAmAssetTask>(
-            "termuxAm${variant.name.replaceFirstChar { it.uppercase() }}"
+            "termuxAm$capName"
         ) {
             dependsOn(":termux-am:assemble${amBuildType.replaceFirstChar { it.uppercase() }}")
             apkDir.set(project(":termux-am").layout.buildDirectory.dir("outputs/apk/$amBuildType"))
         }
         variant.sources.assets?.addGeneratedSourceDirectory(termuxAmTask, TermuxAmAssetTask::outputDir)
+
+        val androidBridgeTask = tasks.register<XzBridgeAssetTask>("androidBridgeAsset$capName") {
+            dependsOn(buildAgyIdeBridge)
+            rawBridge.set(agyIdeBridgeRaw)
+            assetFileName.set("agy_ide_bridge.xz")
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(androidBridgeTask, XzBridgeAssetTask::outputDir)
+
+        val linuxBridgeTask = tasks.register<XzBridgeAssetTask>("linuxBridgeAsset$capName") {
+            dependsOn(buildAgyIdeBridgeLinux)
+            rawBridge.set(agyIdeBridgeLinuxRaw)
+            assetFileName.set("agy_ide_bridge_linux.xz")
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(linuxBridgeTask, XzBridgeAssetTask::outputDir)
     }
 }
 

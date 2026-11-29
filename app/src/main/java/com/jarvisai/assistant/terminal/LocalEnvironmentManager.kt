@@ -390,6 +390,10 @@ object LocalEnvironmentManager {
             ?: com.jarvisai.assistant.data.remote.JarvisHubConfig.getLanguageServiceUrl()
     }
 
+    fun isInstalled(context: Context): Boolean = isEnvironmentInstalled(context)
+
+    fun isTermuxInstalled(context: Context): Boolean = isEnvironmentInstalled(context)
+
     fun isEnvironmentInstalled(context: Context): Boolean {
         if (isTermuxFlavor(context)) {
             val termuxBash = File("/data/data/com.termux/files/usr/bin/bash")
@@ -1446,12 +1450,71 @@ object LocalEnvironmentManager {
         }
     }
 
+    fun getClaudeWrapperFile(context: Context): File = File(getBinDir(context), "claude")
+
     /**
-     * Installs Agentra's bundled helper shell scripts (`git_clone`, `backup_projects`, `restore_projects`)
-     * from `assets/bin/` into `$PREFIX/bin` and `$HOME/.local/bin`.
+     * Installs Agentra's glibc launcher wrapper for official native Claude Code CLI binaries
+     * (`~/.local/share/claude/versions/<ver>`) so `--claude-bin` executes reliably under Android arm64.
+     */
+    fun ensureClaudeWrapper(context: Context) {
+        val authPrefs = AuthPreferences(context)
+        if (authPrefs.isChrootModeSync()) return
+        runCatching {
+            val prefix = getPrefixDir(context).absolutePath
+            val home = getHomeDir(context).absolutePath
+            val bin = getBinDir(context)
+            if (!bin.exists()) return
+            val script = """
+                |#!$prefix/bin/bash
+                |# Claude Code launcher written by Agentra on every start.
+                |VERSIONS_DIR="$home/.local/share/claude/versions"
+                |GLIBC_LIB="$prefix/glibc/lib"
+                |LOADER="${'$'}GLIBC_LIB/ld-linux-aarch64.so.1"
+                |TARGET=""
+                |if [ -d "${'$'}VERSIONS_DIR" ]; then
+                |    for v in ${'$'}(ls -1 "${'$'}VERSIONS_DIR" 2>/dev/null | grep -E '^[0-9]+\.[0-9]+\.[0-9]+${'$'}' | sort -V -r); do
+                |        if [ -f "${'$'}VERSIONS_DIR/${'$'}v" ] && [ -s "${'$'}VERSIONS_DIR/${'$'}v" ]; then
+                |            TARGET="${'$'}VERSIONS_DIR/${'$'}v"
+                |            break
+                |        fi
+                |    done
+                |fi
+                |if [ -z "${'$'}TARGET" ]; then
+                |    for f in "$prefix/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe" "$prefix/lib/node_modules/@anthropic-ai/claude-code/bin/claude"; do
+                |        if [ -f "${'$'}f" ]; then
+                |            TARGET="${'$'}f"
+                |            break
+                |        fi
+                |    done
+                |fi
+                |if [ -z "${'$'}TARGET" ]; then
+                |    echo "Claude Code is not installed. Install it in Agentra: Settings > Claude Code." >&2
+                |    exit 127
+                |fi
+                |if [ ! -x "${'$'}LOADER" ]; then
+                |    echo "The glibc runtime is missing (${'$'}LOADER). Repair Local Environment in Settings." >&2
+                |    exit 127
+                |fi
+                |unset LD_PRELOAD
+                |exec "${'$'}LOADER" --library-path "${'$'}GLIBC_LIB" "${'$'}TARGET" "${'$'}@"
+                |""".trimMargin()
+            val wrapper = getClaudeWrapperFile(context)
+            TermuxRelocation.writeIfChanged(wrapper, script, executable = true)
+            val localBin = File(home, ".local/bin").apply { mkdirs() }
+            val link = File(localBin, "claude")
+            val linked = runCatching { Os.readlink(link.absolutePath) == wrapper.absolutePath }.getOrDefault(false)
+            if (!linked) {
+                link.delete()
+                Os.symlink(wrapper.absolutePath, link.absolutePath)
+            }
+        }
+    }
+
+    /**
+     * Installs Agentra's bundled helper shell scripts from `assets/bin/` into `$PREFIX/bin` and `$HOME/.local/bin`.
      */
     fun ensureBundledHelperScripts(context: Context) {
-        val scripts = listOf("git_clone", "backup_projects", "restore_projects")
+        val scripts = listOf("git_clone", "backup_projects", "restore_projects", "backup_bootstrap", "backup_chats", "restore_chats")
         val prefixBin = getBinDir(context)
         val localBin = File(getHomeDir(context), ".local/bin").apply { mkdirs() }
         val appBin = File(context.filesDir, "bin").apply { mkdirs() }
@@ -2077,6 +2140,45 @@ object LocalEnvironmentManager {
             }
         }
         proc.waitFor()
+    }
+
+    suspend fun executeCommand(
+        command: String,
+        context: Context,
+        timeoutSeconds: Long = 180L,
+        customEnv: Map<String, String> = emptyMap(),
+        workingDir: File? = null,
+        onOutputLine: (String) -> Unit = {}
+    ): CommandExecutionResult = withContext(Dispatchers.IO) {
+        val started = System.currentTimeMillis()
+        val shell = getDefaultShell(context)
+        val cwd = workingDir ?: resolveWritableWorkingDir(context, null)
+        val envMap = linkedMapOf<String, String>()
+        applyIsolatedToolEnvironment(context, envMap)
+        envMap.putAll(customEnv)
+        val outBuf = StringBuilder()
+        val pb = ProcessBuilder(shell, "-c", command).apply {
+            directory(cwd)
+            redirectErrorStream(true)
+            environment().putAll(envMap)
+        }
+        val proc = pb.start()
+        val reader = BufferedReader(InputStreamReader(proc.inputStream))
+        val deadline = System.currentTimeMillis() + (timeoutSeconds * 1000L)
+        while (true) {
+            val line = reader.readLine() ?: break
+            outBuf.appendLine(line)
+            onOutputLine(line)
+            if (System.currentTimeMillis() > deadline) {
+                proc.destroyForciblyCompat()
+                return@withContext CommandExecutionResult(-1, outBuf.toString().trim(), System.currentTimeMillis() - started)
+            }
+        }
+        val code = if (proc.waitForCompat(timeoutSeconds, TimeUnit.SECONDS)) proc.exitValue() else {
+            proc.destroyForciblyCompat()
+            -1
+        }
+        CommandExecutionResult(code, outBuf.toString().trim(), System.currentTimeMillis() - started)
     }
 
     private fun getDirectorySize(dir: File): Long {
