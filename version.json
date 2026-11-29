@@ -1,11 +1,12 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.208",
-  "version_code": 40208,
-  "tag_name": "v4.0.208",
+  "version_name": "4.0.209",
+  "version_code": 40209,
+  "tag_name": "v4.0.209",
   "channel": "stable",
   "changelog": [
+    "test(live-agent): use public appendSystemNotice helper in test 18",
     "fix(live-agent): repair YouTube search extraction, browser fallback, playback verification & honest STARTED status"
   ]
 }
