@@ -84,6 +84,8 @@ class AgyChatBackend(
 
     override fun selectConversation(id: String) {
         store.selectConversation(id)
+        val dir = store.currentConversation.value?.workingDirectory
+        scope.launch { com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.warm(dir) }
     }
 
     private suspend fun resolveEffectiveModel(conv: Conversation): String {
@@ -148,12 +150,22 @@ class AgyChatBackend(
                 )
             }
 
+        val userMsgId = UUID.randomUUID().toString()
         store.appendMessage(
             ChatMessage(
+                id = userMsgId,
                 conversationId = conv.id,
                 role = "user",
-                content = displayContent
+                content = displayContent,
+                checkpointKey = userMsgId
             )
+        )
+        com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.beforeTurnInBackground(
+            agent = AgentKind.AGY,
+            chatId = conv.id,
+            workspaceUri = conv.workingDirectory,
+            key = userMsgId,
+            title = displayContent
         )
         store.setError(null)
         store.setPendingApproval(null)

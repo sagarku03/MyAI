@@ -63,9 +63,10 @@ wire = "7.0.4"
 kotlinxSerializationJson = "1.7.3"
 shizuku = "13.1.5"
 
-# AndroidX WebKit & WorkManager
+# AndroidX WebKit, WorkManager & Glance Home Widgets
 androidxWebkit = "1.12.1"
 workManager = "2.10.0"
+glance = "1.2.0"
 
 # Google Services & Auth
 firebaseBom = "34.17.0"
@@ -100,6 +101,8 @@ androidx-navigation-compose = { group = "androidx.navigation", name = "navigatio
 androidx-datastore-preferences = { group = "androidx.datastore", name = "datastore-preferences", version.ref = "datastorePreferences" }
 androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "androidxWebkit" }
 androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "workManager" }
+androidx-glance-appwidget = { group = "androidx.glance", name = "glance-appwidget", version.ref = "glance" }
+androidx-glance-material3 = { group = "androidx.glance", name = "glance-material3", version.ref = "glance" }
 desugar-jdk-libs = { group = "com.android.tools", name = "desugar_jdk_libs", version.ref = "desugarJdkLibs" }
 
 # --- Database (Room) ---

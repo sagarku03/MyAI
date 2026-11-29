@@ -634,6 +634,101 @@
             android:exported="false"
             android:theme="@style/Theme.MyApplication"
             android:windowSoftInputMode="adjustResize" />
+        <provider
+            android:name="com.jarvisai.assistant.data.files.AgentraDocumentsProvider"
+            android:authorities="${applicationId}.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
+        <activity
+            android:name="com.jarvisai.assistant.ui.bubble.FloatingChatActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.MyApplication"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name="com.jarvisai.assistant.data.homescreen.HomeLaunchActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
+            android:name="com.jarvisai.assistant.ui.homescreen.WidgetConfigActivity"
+            android:exported="true"
+            android:label="Configure Widget"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name="com.jarvisai.assistant.ui.homescreen.ScriptShortcutActivity"
+            android:exported="true"
+            android:icon="@drawable/ic_home_run"
+            android:label="@string/shortcut_script_label"
+            android:theme="@style/Theme.MyApplication">
+            <intent-filter>
+                <action android:name="android.intent.action.CREATE_SHORTCUT" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name="com.jarvisai.assistant.data.homescreen.ScriptControlsService"
+            android:exported="true"
+            android:label="@string/controls_scripts_label"
+            android:permission="android.permission.BIND_CONTROLS">
+            <intent-filter>
+                <action android:name="android.service.controls.ControlsProviderService" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name="com.jarvisai.assistant.ui.homescreen.ChatsWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_chats_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_chats_info" />
+        </receiver>
+
+        <receiver
+            android:name="com.jarvisai.assistant.ui.homescreen.ActionsWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_actions_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_actions_info" />
+        </receiver>
+
+        <receiver
+            android:name="com.jarvisai.assistant.ui.homescreen.ScriptsWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_scripts_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_scripts_info" />
+        </receiver>
+
     </application>
 
 </manifest>

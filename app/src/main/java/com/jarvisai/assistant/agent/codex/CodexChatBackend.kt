@@ -86,6 +86,8 @@ class CodexChatBackend(
 
     override fun selectConversation(id: String) {
         store.selectConversation(id)
+        val dir = store.currentConversation.value?.workingDirectory
+        scope.launch { com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.warm(dir) }
     }
 
     override fun sendMessage(content: String) {
@@ -100,18 +102,28 @@ class CodexChatBackend(
             hasEarlierMessages = hasEarlier,
             text = expanded
         )
+        val userMsgId = UUID.randomUUID().toString()
+        val workDir = resolveWorkingDirectory()
         store.appendMessage(
             ChatMessage(
+                id = userMsgId,
                 conversationId = conv.id,
                 role = "user",
-                content = displayContent
+                content = displayContent,
+                checkpointKey = userMsgId
             )
+        )
+        com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.beforeTurnInBackground(
+            agent = AgentKind.CODEX,
+            chatId = conv.id,
+            workspaceUri = workDir,
+            key = userMsgId,
+            title = displayContent
         )
         store.setError(null)
         store.setStreaming(true)
 
         val assistantMsgId = UUID.randomUUID().toString()
-        val workDir = resolveWorkingDirectory()
         val cleanPrompt = outboundPrompt.replace("'", "'\\''")
 
         activeJob?.cancel()

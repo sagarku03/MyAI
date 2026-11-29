@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.jarvisai.assistant.ui.bubble.FloatingChatActivity
 import com.example.MainActivity
 import com.example.R
 import com.jarvisai.assistant.terminal.LocalServerManager
@@ -166,6 +167,13 @@ open class TermuxService : Service() {
         )
         val wakeActionTitle = if (wakeLockHeld) "Release wakelock" else "Acquire wakelock"
 
+        val floatPendingIntent = PendingIntent.getActivity(
+            this,
+            3,
+            FloatingChatActivity.openIntent(this),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Agentra")
             .setContentText(notificationText)
@@ -176,6 +184,7 @@ open class TermuxService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Exit", exitPendingIntent)
             .addAction(android.R.drawable.ic_lock_lock, wakeActionTitle, wakePendingIntent)
+            .addAction(android.R.drawable.ic_menu_crop, "Float", floatPendingIntent)
             .build()
     }
 

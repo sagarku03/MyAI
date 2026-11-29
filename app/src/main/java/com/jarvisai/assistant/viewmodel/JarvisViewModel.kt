@@ -602,6 +602,25 @@ class JarvisViewModel(
     private val _streamingPartialResponse = MutableStateFlow<String?>(null)
     val streamingPartialResponse: StateFlow<String?> = _streamingPartialResponse.asStateFlow()
 
+    private val _checkpointProjectToTrack = MutableStateFlow<com.jarvisai.assistant.data.checkpoint.CheckpointProjectState?>(null)
+    val checkpointProjectToTrack: StateFlow<com.jarvisai.assistant.data.checkpoint.CheckpointProjectState?> =
+        _checkpointProjectToTrack.asStateFlow()
+
+    private val askedTrackProjectPaths = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun dismissTrackProjectDialog() {
+        _checkpointProjectToTrack.value = null
+    }
+
+    fun refreshCheckpointsForSession(workspacePath: String, messageIds: List<Long>) {
+        if (workspacePath.isBlank() || messageIds.isEmpty()) return
+        val keys = messageIds.map { "room-$it" }
+        viewModelScope.launch {
+            com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.warm(workspacePath)
+            com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.lookup(workspacePath, keys)
+        }
+    }
+
     private val _currentTurnToolCalls = MutableStateFlow<List<com.jarvisai.assistant.model.ToolCall>>(emptyList())
     val currentTurnToolCalls: StateFlow<List<com.jarvisai.assistant.model.ToolCall>> = _currentTurnToolCalls.asStateFlow()
 
@@ -2049,13 +2068,37 @@ class JarvisViewModel(
             syncAllUnarchivedLiveTranscriptsToSession(sessionId)
 
             // Insert user message with visual attachment metadata
-            repository.insertMessage(
+            val insertedUserMsgId = repository.insertMessage(
                 ChatMessageEntity(
                     sessionId = sessionId,
                     role = "user",
                     content = displayUserMessage
                 )
             )
+            val turnWorkspacePath = com.jarvisai.assistant.ide.ActiveCodeEditorRegistry.currentProjectPath
+                .ifBlank { com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(appContext).absolutePath }
+            if (com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.mayCheckpoint(turnWorkspacePath)) {
+                val activeAgentKind = if (settings.llmProvider == com.jarvisai.assistant.model.LLMProvider.ANTIGRAVITY) {
+                    com.jarvisai.assistant.agent.AgentKind.AGY
+                } else {
+                    com.jarvisai.assistant.agent.AgentOrchestrator.activeAgentKind.value
+                }
+                if (askedTrackProjectPaths.add(turnWorkspacePath)) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val state = com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.projectState(turnWorkspacePath).getOrNull()
+                        if (state != null && state.shouldAsk) {
+                            _checkpointProjectToTrack.value = state
+                        }
+                    }
+                }
+                com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.beforeTurnInBackground(
+                    agent = activeAgentKind,
+                    chatId = "session_$sessionId",
+                    workspaceUri = turnWorkspacePath,
+                    key = "room-$insertedUserMsgId",
+                    title = cleanPrompt
+                )
+            }
 
             val effectivePrompt = com.jarvisai.assistant.data.remote.PromptExpansion.expand(
                 cleanPrompt.ifBlank {

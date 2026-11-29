@@ -81,6 +81,8 @@ class ClaudeChatBackend(
 
     override fun selectConversation(id: String) {
         store.selectConversation(id)
+        val dir = store.currentConversation.value?.workingDirectory
+        scope.launch { com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.warm(dir) }
     }
 
     override fun sendMessage(content: String) {
@@ -94,12 +96,22 @@ class ClaudeChatBackend(
             hasEarlierMessages = hasEarlier,
             text = expanded
         )
+        val userMsgId = UUID.randomUUID().toString()
         val userMsg = ChatMessage(
+            id = userMsgId,
             conversationId = conv.id,
             role = "user",
-            content = displayContent
+            content = displayContent,
+            checkpointKey = userMsgId
         )
         store.appendMessage(userMsg)
+        com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.beforeTurnInBackground(
+            agent = AgentKind.CLAUDE,
+            chatId = conv.id,
+            workspaceUri = conv.workingDirectory,
+            key = userMsgId,
+            title = displayContent
+        )
         store.setError(null)
         store.setStreaming(true)
 

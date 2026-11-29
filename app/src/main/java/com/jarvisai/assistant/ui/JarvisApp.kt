@@ -20,6 +20,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -478,6 +479,14 @@ fun JarvisApp(viewModel: JarvisViewModel) {
     val isRecordingDemonstration by viewModel.isRecordingDemonstration.collectAsStateWithLifecycle()
     val recordedDemonstrationSteps by viewModel.recordedDemonstrationSteps.collectAsStateWithLifecycle()
     val pendingHighRiskGate by viewModel.pendingHighRiskGate.collectAsStateWithLifecycle()
+    val pendingHomeRoute by com.jarvisai.assistant.data.homescreen.HomeRouter.pendingRoute.collectAsStateWithLifecycle()
+    val checkpointProjectToTrack by viewModel.checkpointProjectToTrack.collectAsStateWithLifecycle()
+    val checkpointsByKey by com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.byKey.collectAsStateWithLifecycle()
+    val checkpointChanges by com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.changes.collectAsStateWithLifecycle()
+    val trackedProjectPath by com.jarvisai.assistant.ide.ActiveCodeEditorRegistry.projectPathFlow.collectAsStateWithLifecycle()
+    var restoreCheckpointTarget by remember {
+        mutableStateOf<Pair<String, com.jarvisai.assistant.data.checkpoint.CheckpointSummary>?>(null)
+    }
 
     var activeScreen by rememberSaveable { mutableStateOf("home") }
     var previousActiveScreen by rememberSaveable { mutableStateOf<String?>(null) }
@@ -690,6 +699,59 @@ fun JarvisApp(viewModel: JarvisViewModel) {
             if (route.isNotBlank() && route != activeScreen) {
                 previousActiveScreen = activeScreen
                 activeScreen = route
+            }
+        }
+    }
+
+    LaunchedEffect(pendingHomeRoute) {
+        val route = pendingHomeRoute ?: return@LaunchedEffect
+        com.jarvisai.assistant.data.homescreen.HomeRouter.consume()
+        when (route) {
+            is com.jarvisai.assistant.data.homescreen.HomeRoute.OpenScreen -> {
+                if (activeScreen != route.screen) {
+                    previousActiveScreen = activeScreen
+                    activeScreen = route.screen
+                }
+            }
+            is com.jarvisai.assistant.data.homescreen.HomeRoute.OpenSettings -> {
+                settingsInitialSection = route.section
+                if (activeScreen != "settings") {
+                    previousActiveScreen = activeScreen
+                    activeScreen = "settings"
+                }
+            }
+            is com.jarvisai.assistant.data.homescreen.HomeRoute.NewChat -> {
+                viewModel.startNewChat()
+                if (activeScreen != "home") {
+                    previousActiveScreen = activeScreen
+                    activeScreen = "home"
+                }
+            }
+            is com.jarvisai.assistant.data.homescreen.HomeRoute.OpenChat -> {
+                val sid = route.sessionId ?: route.cascadeId?.takeIf { it.isNotBlank() }?.let { cid ->
+                    sessions.firstOrNull { it.externalConversationId == cid }?.id
+                }
+                if (sid != null) {
+                    viewModel.selectChatSession(sid)
+                }
+                if (activeScreen != "home") {
+                    previousActiveScreen = activeScreen
+                    activeScreen = "home"
+                }
+            }
+            com.jarvisai.assistant.data.homescreen.HomeRoute.VoiceCall -> {
+                com.jarvisai.assistant.voice.agy.VoiceCallLauncher.requestStart()
+            }
+            is com.jarvisai.assistant.data.homescreen.HomeRoute.RunScriptInTerminal -> {
+                val scriptName = route.path.substringAfterLast('/').ifBlank { "Script" }
+                val escaped = route.path.replace("'", "'\\''")
+                com.jarvisai.assistant.terminal.LocalTerminalManager.createNewSession(
+                    context = context,
+                    initialCommand = "chmod +x '$escaped' 2>/dev/null; '$escaped'",
+                    sessionTitle = scriptName
+                )
+                previousActiveScreen = activeScreen
+                activeScreen = "terminal"
             }
         }
     }
@@ -2268,7 +2330,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                                                     }
                                                                 }
                                                                 val talkerPreview = parsedVoiceTurn?.voiceLine?.takeIf { it.isNotBlank() }
-                                                                if (talkerPreview != null) {
+                                                                 if (talkerPreview != null) {
                                                                     Spacer(modifier = Modifier.height(6.dp))
                                                                     Text(
                                                                         text = "\"$talkerPreview\"",
@@ -2279,6 +2341,43 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                                                         maxLines = 2,
                                                                         overflow = TextOverflow.Ellipsis
                                                                     )
+                                                                }
+                                                                val msgCheckpoint = checkpointsByKey["room-${message.id}"]
+                                                                if (msgCheckpoint != null) {
+                                                                    Spacer(modifier = Modifier.height(6.dp))
+                                                                    val cpWorkspace = trackedProjectPath.ifBlank {
+                                                                        com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context).absolutePath
+                                                                    }
+                                                                    Surface(
+                                                                        shape = RoundedCornerShape(8.dp),
+                                                                        color = Color(0xFF0F172A),
+                                                                        border = BorderStroke(0.8.dp, Color(0xFF334155)),
+                                                                        modifier = Modifier
+                                                                            .clip(RoundedCornerShape(8.dp))
+                                                                            .clickable {
+                                                                                restoreCheckpointTarget = cpWorkspace to msgCheckpoint
+                                                                            }
+                                                                            .testTag("checkpoint_restore_chip_${message.id}")
+                                                                    ) {
+                                                                        Row(
+                                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                                            verticalAlignment = Alignment.CenterVertically,
+                                                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                                        ) {
+                                                                            Icon(
+                                                                                imageVector = Icons.Default.Restore,
+                                                                                contentDescription = "Restore project checkpoint",
+                                                                                tint = Color(0xFF60A5FA),
+                                                                                modifier = Modifier.size(13.dp)
+                                                                            )
+                                                                            Text(
+                                                                                text = "Restore files",
+                                                                                color = Color(0xFF93C5FD),
+                                                                                fontSize = 11.sp,
+                                                                                fontWeight = FontWeight.SemiBold
+                                                                            )
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -3251,6 +3350,35 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                         viewModel.setThinkingLevel(pref.level)
                     },
                     onDismiss = { showThinkingSelectorSheet = false }
+                )
+            }
+
+            LaunchedEffect(activeScreen, settings.llmProvider) {
+                com.jarvisai.assistant.crash.CrashBreadcrumbs.add("Screen: $activeScreen")
+                com.jarvisai.assistant.crash.CrashBreadcrumbs.chatAgent = settings.llmProvider.name
+            }
+
+            LaunchedEffect(currentSessionId, currentMessages.size, trackedProjectPath, checkpointChanges) {
+                val wp = trackedProjectPath.ifBlank {
+                    com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context).absolutePath
+                }
+                val userIds = currentMessages.filter { it.role.equals("user", ignoreCase = true) }.map { it.id }
+                viewModel.refreshCheckpointsForSession(wp, userIds)
+            }
+
+            checkpointProjectToTrack?.let { projectState ->
+                com.jarvisai.assistant.ui.checkpoint.TrackProjectDialog(
+                    project = projectState,
+                    onDismiss = { viewModel.dismissTrackProjectDialog() },
+                    onDone = { viewModel.dismissTrackProjectDialog() }
+                )
+            }
+
+            restoreCheckpointTarget?.let { (projPath, cpSummary) ->
+                com.jarvisai.assistant.ui.checkpoint.CheckpointRestoreSheet(
+                    projectPath = projPath,
+                    checkpoint = cpSummary,
+                    onDismiss = { restoreCheckpointTarget = null }
                 )
             }
 

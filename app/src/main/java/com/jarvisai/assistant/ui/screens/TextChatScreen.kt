@@ -6,6 +6,7 @@ import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -157,6 +158,21 @@ fun TextChatScreen(
     var memoryDraftContent by remember { mutableStateOf<String?>(null) }
     var inspectingRawPayload by remember { mutableStateOf<String?>(null) }
     var inspectingTokenUsage by remember { mutableStateOf<Pair<TokenUsage, String>?>(null) }
+    val checkpointsByKey by com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.byKey.collectAsState()
+    val checkpointWorkspacePath by com.jarvisai.assistant.ide.ActiveCodeEditorRegistry.projectPathFlow.collectAsState()
+    var restoreCheckpointTarget by remember {
+        mutableStateOf<Pair<String, com.jarvisai.assistant.data.checkpoint.CheckpointSummary>?>(null)
+    }
+
+    LaunchedEffect(currentSessionId, messages.size, checkpointWorkspacePath) {
+        val wp = checkpointWorkspacePath.ifBlank {
+            com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context).absolutePath
+        }
+        val keys = messages.filter { it.role == "user" }.map { "room-${it.id}" }
+        if (keys.isNotEmpty()) {
+            com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.lookup(wp, keys)
+        }
+    }
 
     val handleQuestionnaireSubmit: (ToolCall, List<ChoiceResponseItem>) -> Unit = { toolCall, responses ->
         if (onSubmitQuestionnaire != null) {
@@ -540,6 +556,7 @@ fun TextChatScreen(
             }
 
             items(messages, key = { it.id }) { msg ->
+                val msgCheckpoint = if (msg.role == "user") checkpointsByKey["room-${msg.id}"] else null
                 JarvisMessageBubble(
                     message = msg,
                     assistantName = settings.assistantName,
@@ -550,6 +567,14 @@ fun TextChatScreen(
                         memoryDraftContent = text
                     },
                     onRetry = if (msg.isError) onRetryFailed else null,
+                    onRestoreCheckpoint = msgCheckpoint?.let { cp ->
+                        {
+                            val wp = checkpointWorkspacePath.ifBlank {
+                                com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context).absolutePath
+                            }
+                            restoreCheckpointTarget = wp to cp
+                        }
+                    },
                     onSubmitQuestionnaire = handleQuestionnaireSubmit,
                     onSkipQuestionnaire = handleQuestionnaireSkip,
                     onInspectRawPayload = { payload ->
@@ -769,6 +794,14 @@ fun TextChatScreen(
             usage = usage,
             onInspectRawPayload = { inspectingRawPayload = payload },
             onDismiss = { inspectingTokenUsage = null }
+        )
+    }
+
+    restoreCheckpointTarget?.let { (projPath, cpSummary) ->
+        com.jarvisai.assistant.ui.checkpoint.CheckpointRestoreSheet(
+            projectPath = projPath,
+            checkpoint = cpSummary,
+            onDismiss = { restoreCheckpointTarget = null }
         )
     }
 }
@@ -1094,6 +1127,7 @@ fun JarvisMessageBubble(
     onCopy: (String) -> Unit,
     onSaveToMemory: (String) -> Unit,
     onRetry: (() -> Unit)? = null,
+    onRestoreCheckpoint: (() -> Unit)? = null,
     isStreaming: Boolean = false,
     onSubmitQuestionnaire: (ToolCall, List<ChoiceResponseItem>) -> Unit = { _, _ -> },
     onSkipQuestionnaire: (ToolCall) -> Unit = {},
@@ -1418,6 +1452,22 @@ fun JarvisMessageBubble(
                                     tint = if (isUser) themeColors.onPrimary.copy(alpha = 0.8f) else themeColors.textSecondary.copy(alpha = 0.7f),
                                     modifier = Modifier.size(16.dp)
                                 )
+                            }
+
+                            if (onRestoreCheckpoint != null) {
+                                IconButton(
+                                    onClick = onRestoreCheckpoint,
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .testTag("restore_cp_msg_${message.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Restore,
+                                        contentDescription = "Restore Checkpoint",
+                                        tint = if (isUser) themeColors.onPrimary else Color(0xFF60A5FA),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
 
                             if (onRetry != null) {

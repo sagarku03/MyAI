@@ -65,6 +65,8 @@ class OpenCodeChatBackend(
 
     override fun selectConversation(id: String) {
         store.selectConversation(id)
+        val dir = store.currentConversation.value?.workingDirectory
+        scope.launch { com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.warm(dir) }
     }
 
     override fun sendMessage(content: String) {
@@ -82,12 +84,22 @@ class OpenCodeChatBackend(
             text = expanded
         )
 
+        val userMsgId = UUID.randomUUID().toString()
         store.appendMessage(
             ChatMessage(
+                id = userMsgId,
                 conversationId = conv.id,
                 role = "user",
-                content = displayContent
+                content = displayContent,
+                checkpointKey = userMsgId
             )
+        )
+        com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.beforeTurnInBackground(
+            agent = AgentKind.OPENCODE,
+            chatId = conv.id,
+            workspaceUri = workDir,
+            key = userMsgId,
+            title = displayContent
         )
         store.setError(null)
         store.setStreaming(true)

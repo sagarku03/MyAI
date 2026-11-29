@@ -90,6 +90,7 @@ fun TerminalSettingsSubScreen(
     val installProgress by LocalEnvironmentManager.installProgress.collectAsState()
 
     var fontSizeState by remember { mutableIntStateOf(authPrefs.getTerminalFontSizeSync()) }
+    var showExtraKeysEditor by remember { mutableStateOf(false) }
     var cursorStyleState by remember { mutableStateOf(authPrefs.getTerminalCursorStyleSync()) }
     var bufferSizeState by remember { mutableIntStateOf(authPrefs.getTerminalBufferSizeSync()) }
     var themeState by remember { mutableStateOf(authPrefs.getTerminalThemeSync()) }
@@ -222,6 +223,18 @@ fun TerminalSettingsSubScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Toolchain Setup", fontSize = 12.5.sp, color = AgySettingsColors.TextPrimary, fontWeight = FontWeight.SemiBold)
                     }
+                }
+
+                OutlinedButton(
+                    onClick = { showExtraKeysEditor = true },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, AgySettingsColors.CardBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .testTag("terminal_settings_extra_keys_btn")
+                ) {
+                    Text("Customize Extra Keys, Macros & Shortcuts", fontSize = 12.5.sp, color = AgySettingsColors.GeminiBlue, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -989,5 +1002,9 @@ fun TerminalSettingsSubScreen(
                 }
             }
         )
+    }
+
+    if (showExtraKeysEditor) {
+        ExtraKeysEditorDialog(onDismiss = { showExtraKeysEditor = false })
     }
 }

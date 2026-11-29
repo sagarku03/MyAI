@@ -56,10 +56,14 @@ import androidx.compose.material.icons.outlined.RocketLaunch
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -159,12 +163,16 @@ enum class SettingsSection(val title: String, val subtitle: String) {
     CODEX("OpenAI Codex", "Codex CLI server, reasoning effort, sandbox & MCP servers"),
     OPENCODE("OpenCode", "Multi-provider bridge, custom endpoints, agent mode & MCP"),
     AGENT_MEMORY("Agent Memory & History", "Cross-agent ~/.antigem/memory & searchable chat history"),
-    AGENT_HISTORY("Saved Agent History", "Indexed user & assistant chat logs shared across agents");
+    AGENT_HISTORY("Saved Agent History", "Indexed user & assistant chat logs shared across agents"),
+    PROJECT_CHECKPOINTS("Project Checkpoints", "Per-turn project snapshots, diff previews & file restore"),
+    FILES_IN_APPS("Files in Other Apps", "Expose Agentra & Ubuntu files to Android system picker"),
+    HOME_SCREEN("Widgets & Shortcuts", "Configure Glance home widgets, pinned shortcuts & ~/.shortcuts"),
+    TROUBLESHOOT("Troubleshoot & Diagnostics", "Inspect bridge, hub, agents, network & share scrubbed logs");
 
     val parent: SettingsSection
         get() = when (this) {
             AGY_CLI, AGY_CLOUD, MCP, SKILLS_PLUGINS, COMMANDS -> ANTIGRAVITY
-            CLAUDE, CODEX, OPENCODE, AGENT_MEMORY -> AGENTS
+            CLAUDE, CODEX, OPENCODE, AGENT_MEMORY, PROJECT_CHECKPOINTS -> AGENTS
             AGENT_HISTORY -> AGENT_MEMORY
             TERMINAL_INSTALLER -> TERMINAL
             REA_GROUPS -> REA
@@ -532,6 +540,12 @@ fun SettingsPreferencesScreen(
                         onOpenHistory = { currentSection = SettingsSection.AGENT_HISTORY }
                     )
                     SettingsSection.AGENT_HISTORY -> AgentHistoryScreen()
+                    SettingsSection.PROJECT_CHECKPOINTS -> com.jarvisai.assistant.ui.checkpoint.ProjectCheckpointsScreen()
+                    SettingsSection.FILES_IN_APPS -> com.jarvisai.assistant.ui.files.FilePickerSettingsCard()
+                    SettingsSection.HOME_SCREEN -> com.jarvisai.assistant.ui.homescreen.HomeScreenSettingsCard()
+                    SettingsSection.TROUBLESHOOT -> TroubleshootScreen(
+                        onNavigate = { currentSection = it }
+                    )
                     SettingsSection.ABOUT -> AboutInfoSubScreen(
                         onOpenChangelog = { currentSection = SettingsSection.CHANGELOG },
                         onOpenOnboarding = onOpenOnboarding
@@ -716,9 +730,12 @@ private fun MainSettingsMenu(
                 row(SettingsSection.CLAUDE, Icons.Outlined.SmartToy, AgySettingsColors.Terracotta),
                 row(SettingsSection.CODEX, Icons.Outlined.Code, AgySettingsColors.QuotaGreen),
                 row(SettingsSection.OPENCODE, Icons.Outlined.Dns, AgySettingsColors.AccentIndigo),
-                row(SettingsSection.AGENT_MEMORY, Icons.Outlined.Memory, AgySettingsColors.GeminiBlue)
+                row(SettingsSection.AGENT_MEMORY, Icons.Outlined.Memory, AgySettingsColors.GeminiBlue),
+                row(SettingsSection.PROJECT_CHECKPOINTS, Icons.Outlined.History, AgySettingsColors.AccentTeal)
             ),
             listOf(
+                row(SettingsSection.HOME_SCREEN, Icons.Outlined.Widgets, AgySettingsColors.GeminiBlue),
+                row(SettingsSection.FILES_IN_APPS, Icons.Outlined.FolderOpen, AgySettingsColors.AccentTeal),
                 row(SettingsSection.WEBVIEW_EXTENSIONS, Icons.Outlined.Extension, AgySettingsColors.GeminiPurple),
                 row(SettingsSection.GITHUB, Icons.Outlined.Code, AgySettingsColors.GeminiBlue),
                 row(SettingsSection.STEM_RENDERING, Icons.Outlined.Science, AgySettingsColors.AccentTeal),
@@ -741,6 +758,7 @@ private fun MainSettingsMenu(
                 row(SettingsSection.REA, Icons.Outlined.BugReport, AgySettingsColors.AccentPink)
             ),
             listOf(
+                row(SettingsSection.TROUBLESHOOT, Icons.Outlined.Build, AgySettingsColors.Warning),
                 row(SettingsSection.DATA_PROTECTION, Icons.Outlined.Security, AgySettingsColors.QuotaGreen),
                 row(SettingsSection.ABOUT, Icons.Outlined.Info, AgySettingsColors.GeminiPurple, "v${BuildConfig.VERSION_NAME}")
             )
@@ -1030,6 +1048,18 @@ private fun AgentsHubSubScreen(
         )
         AgentMemoryEntryRow(onClick = { onNavigate(SettingsSection.AGENT_MEMORY) })
         GlobalContextEntryRow(onClick = { onNavigate(SettingsSection.GLOBAL_CONTEXT) })
+        SettingsRowList(
+            groups = listOf(
+                listOf(
+                    SettingsRowItem(
+                        Icons.Outlined.History,
+                        AgySettingsColors.AccentTeal,
+                        SettingsSection.PROJECT_CHECKPOINTS.title,
+                        "Diffs & Restore"
+                    ) { onNavigate(SettingsSection.PROJECT_CHECKPOINTS) }
+                )
+            )
+        )
     }
 }
 

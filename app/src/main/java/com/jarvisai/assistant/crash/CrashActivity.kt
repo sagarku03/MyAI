@@ -4,20 +4,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
@@ -60,13 +55,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -74,8 +63,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
  * Isolated `:crash` process recovery UI shown when Agentra encounters an unhandled exception.
@@ -86,8 +73,9 @@ class CrashActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        val report = runCatching { CrashHandler.reportFile(this).readText() }.getOrNull()
+        val rawReport = runCatching { CrashHandler.reportFile(this).readText() }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: "No crash report was saved."
+        val report = CrashReportScrubber.scrub(this, rawReport)
         val errorLine = report.substringAfter("\n\n", report)
             .lineSequence()
             .firstOrNull { it.isNotBlank() }
@@ -119,14 +107,38 @@ class CrashActivity : ComponentActivity() {
                         report = report,
                         onCopy = {
                             copyReport(report)
-                            toast("Crash report copied to clipboard")
+                            toast("Scrubbed crash report copied to clipboard")
                         },
                         onShare = { shareReport(report) },
+                        onReportGitHub = { openGitHubIssue(errorLine, report) },
                         onRestart = { restartApp() },
                         onClose = { finishAndRemoveTask() }
                     )
                 }
             }
+        }
+    }
+
+    private fun openGitHubIssue(errorLine: String, report: String) {
+        val body = buildString {
+            appendLine("## What happened")
+            appendLine("Agentra crashed while using the app.")
+            appendLine()
+            appendLine("## Crash report")
+            appendLine("```text")
+            appendLine(report.take(2600).trimEnd())
+            appendLine("```")
+        }
+        val title = errorLine.take(100).ifBlank { "App crash report" }
+        val url = Uri.parse(ISSUES_URL).buildUpon()
+            .appendQueryParameter("title", "Crash: $title")
+            .appendQueryParameter("body", body)
+            .build()
+        copyReport(report)
+        val intent = Intent(Intent.ACTION_VIEW, url)
+        runCatching { startActivity(intent) }.onFailure {
+            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ISSUES_URL))) }
+                .onFailure { toast("Could not open browser. Crash report copied to clipboard.") }
         }
     }
 
@@ -161,6 +173,10 @@ class CrashActivity : ComponentActivity() {
     private fun toast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
     }
+
+    companion object {
+        private const val ISSUES_URL = "https://github.com/sagarku03/MyAI/issues/new"
+    }
 }
 
 private val AgentraCoral = Color(0xFFD97757)
@@ -172,6 +188,7 @@ private fun CrashScreen(
     report: String,
     onCopy: () -> Unit,
     onShare: () -> Unit,
+    onReportGitHub: () -> Unit,
     onRestart: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -192,7 +209,7 @@ private fun CrashScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Spacer(Modifier.height(8.dp))
-            DizzyAgentraMascot(Modifier.size(164.dp))
+            CrashBuddy(Modifier.size(164.dp))
             Spacer(Modifier.height(8.dp))
 
             Text(
@@ -282,6 +299,21 @@ private fun CrashScreen(
 
             Spacer(Modifier.height(8.dp))
 
+            OutlinedButton(
+                onClick = onReportGitHub,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("crash_report_github_button")
+            ) {
+                Icon(Icons.Outlined.BugReport, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Report on GitHub (Secrets Scrubbed)", fontWeight = FontWeight.SemiBold)
+            }
+
+            Spacer(Modifier.height(8.dp))
+
             TextButton(
                 onClick = { showDetails = !showDetails },
                 modifier = Modifier
@@ -332,111 +364,4 @@ private fun CrashScreen(
             }
         }
     }
-}
-
-@Composable
-private fun DizzyAgentraMascot(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "crash_orbit")
-    val orbitAngle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "orbit"
-    )
-
-    Canvas(modifier = modifier) {
-        val cx = size.width / 2f
-        val cy = size.height * 0.56f
-        val r = size.minDimension * 0.28f
-
-        // Halo glow
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(AgentraCoral.copy(alpha = 0.25f), Color.Transparent),
-                center = Offset(cx, cy),
-                radius = r * 1.9f
-            ),
-            radius = r * 1.9f,
-            center = Offset(cx, cy)
-        )
-
-        // Agent core body
-        drawCircle(
-            brush = Brush.linearGradient(listOf(AgentraCoral, Color(0xFFE05260))),
-            radius = r,
-            center = Offset(cx, cy)
-        )
-        drawCircle(
-            color = Color.White.copy(alpha = 0.22f),
-            radius = r,
-            center = Offset(cx, cy),
-            style = Stroke(width = 3f)
-        )
-
-        // X eyes
-        val eyeY = cy - r * 0.14f
-        val eyeOffsetX = r * 0.34f
-        val eyeSize = r * 0.14f
-        listOf(cx - eyeOffsetX, cx + eyeOffsetX).forEach { ex ->
-            drawLine(
-                color = Color.White,
-                start = Offset(ex - eyeSize, eyeY - eyeSize),
-                end = Offset(ex + eyeSize, eyeY + eyeSize),
-                strokeWidth = 5f,
-                cap = StrokeCap.Round
-            )
-            drawLine(
-                color = Color.White,
-                start = Offset(ex + eyeSize, eyeY - eyeSize),
-                end = Offset(ex - eyeSize, eyeY + eyeSize),
-                strokeWidth = 5f,
-                cap = StrokeCap.Round
-            )
-        }
-
-        // Wavy mouth
-        val mouthPath = Path().apply {
-            val my = cy + r * 0.34f
-            moveTo(cx - r * 0.28f, my)
-            cubicTo(
-                cx - r * 0.1f, my - r * 0.12f,
-                cx + r * 0.1f, my + r * 0.12f,
-                cx + r * 0.28f, my
-            )
-        }
-        drawPath(
-            path = mouthPath,
-            color = Color.White,
-            style = Stroke(width = 4.5f, cap = StrokeCap.Round)
-        )
-
-        // Orbiting stars above head
-        for (i in 0 until 3) {
-            val angleRad = Math.toRadians((orbitAngle + i * 120f).toDouble())
-            val sx = cx + cos(angleRad).toFloat() * r * 0.9f
-            val sy = cy - r * 1.25f + sin(angleRad).toFloat() * r * 0.22f
-            drawStar(
-                x = sx,
-                y = sy,
-                radius = r * (0.12f + 0.03f * sin(angleRad).toFloat()),
-                color = if (i % 2 == 0) Color(0xFFFFC94D) else AgentraCyan
-            )
-        }
-    }
-}
-
-private fun DrawScope.drawStar(x: Float, y: Float, radius: Float, color: Color) {
-    val path = Path()
-    for (i in 0 until 10) {
-        val rr = if (i % 2 == 0) radius else radius * 0.45f
-        val a = Math.toRadians(-90.0 + i * 36.0)
-        val px = x + cos(a).toFloat() * rr
-        val py = y + sin(a).toFloat() * rr
-        if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
-    }
-    path.close()
-    drawPath(path, color)
 }

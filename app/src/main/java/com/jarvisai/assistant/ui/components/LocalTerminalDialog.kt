@@ -15,6 +15,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -57,6 +59,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -96,8 +99,11 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.core.view.WindowCompat
 import com.jarvisai.assistant.data.preferences.AuthPreferences
+import com.jarvisai.assistant.terminal.ExtraKeySpec
 import com.jarvisai.assistant.terminal.LocalPtySession
 import com.jarvisai.assistant.terminal.LocalTerminalManager
+import com.jarvisai.assistant.terminal.SessionShortcutAction
+import com.jarvisai.assistant.terminal.TerminalExtraKeys
 import com.jarvisai.assistant.theme.ThemeTerminal
 import com.termux.terminal.KeyHandler
 import com.termux.terminal.TerminalSession
@@ -277,6 +283,10 @@ fun LocalTerminalContent(
     val savedFontSize by authPreferences.terminalFontSize.collectAsState(initial = initialFontSizeSp)
     val savedCursorStyle by authPreferences.terminalCursorStyle.collectAsState(initial = authPreferences.getTerminalCursorStyleSync())
     val savedBufferSize by authPreferences.terminalBufferSize.collectAsState(initial = authPreferences.getTerminalBufferSizeSync())
+    val extraKeysJson by authPreferences.terminalExtraKeys.collectAsState()
+    val shortcutsJson by authPreferences.terminalSessionShortcuts.collectAsState()
+    val extraKeyRows = remember(extraKeysJson) { TerminalExtraKeys.parseRows(extraKeysJson) }
+    val sessionShortcuts = remember(shortcutsJson) { TerminalExtraKeys.parseShortcuts(shortcutsJson) }
 
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
@@ -304,6 +314,9 @@ fun LocalTerminalContent(
 
     var ctrlState by remember { mutableStateOf(ModifierState.OFF) }
     var altState by remember { mutableStateOf(ModifierState.OFF) }
+    var shiftState by remember { mutableStateOf(ModifierState.OFF) }
+    var fnState by remember { mutableStateOf(ModifierState.OFF) }
+    var textComposerInput by remember { mutableStateOf("") }
     var isTabsMenuExpanded by remember { mutableStateOf(false) }
     var sessionToClose by remember { mutableStateOf<LocalPtySession?>(null) }
 
@@ -332,10 +345,9 @@ fun LocalTerminalContent(
         var handled = false
         val ctrl = ctrlState != ModifierState.OFF
         val alt = altState != ModifierState.OFF
+        val shift = shiftState != ModifierState.OFF
         if (termView != null && keyCode != 0) {
-            var keyMod = 0
-            if (ctrl) keyMod = keyMod or KeyHandler.KEYMOD_CTRL
-            if (alt) keyMod = keyMod or KeyHandler.KEYMOD_ALT
+            val keyMod = TerminalExtraKeys.modifierBits(ctrl, alt, shift)
             handled = termView.handleKeyCode(keyCode, keyMod)
         }
         if (!handled) {
@@ -347,7 +359,73 @@ fun LocalTerminalContent(
         if (altState == ModifierState.ONE_SHOT) {
             altState = ModifierState.OFF
         }
+        if (shiftState == ModifierState.ONE_SHOT) {
+            shiftState = ModifierState.OFF
+        }
         termView?.requestFocus()
+    }
+
+    fun fallbackForKey(name: String): String = when (name.trim().uppercase()) {
+        "ESC", "ESCAPE" -> "\u001B"
+        "TAB" -> "\t"
+        "ENTER", "RETURN" -> "\r"
+        "BKSP", "BACKSPACE" -> "\u007F"
+        "DEL", "DELETE" -> "\u001B[3~"
+        "INS", "INSERT" -> "\u001B[2~"
+        "HOME" -> "\u0001"
+        "END" -> "\u0005"
+        "PGUP", "PAGE_UP" -> "\u001B[5~"
+        "PGDN", "PAGE_DOWN" -> "\u001B[6~"
+        "UP", "DPAD_UP" -> "\u001B[A"
+        "DOWN", "DPAD_DOWN" -> "\u001B[B"
+        "RIGHT", "DPAD_RIGHT" -> "\u001B[C"
+        "LEFT", "DPAD_LEFT" -> "\u001B[D"
+        "SPACE" -> " "
+        else -> if (name.length == 1) name else ""
+    }
+
+    fun dispatchExtraKeySpec(spec: ExtraKeySpec) {
+        if (spec.macro) {
+            spec.key.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.forEach { tok ->
+                when (tok.uppercase()) {
+                    "CTRL" -> ctrlState = ModifierState.ONE_SHOT
+                    "ALT" -> altState = ModifierState.ONE_SHOT
+                    "SHIFT" -> shiftState = ModifierState.ONE_SHOT
+                    else -> dispatchExtraKeySpec(ExtraKeySpec(tok))
+                }
+            }
+        } else {
+            when (val upper = spec.key.trim().uppercase()) {
+                "DRAWER" -> isTabsMenuExpanded = !isTabsMenuExpanded
+                "KEYBOARD" -> {
+                    currentTerminalView?.let { tv ->
+                        tv.requestFocus()
+                        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                        @Suppress("DEPRECATION")
+                        imm.toggleSoftInput(InputMethodManager.SHOW_FORCED, 0)
+                    }
+                }
+                "PASTE" -> {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    val pasted = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                    if (!pasted.isNullOrEmpty()) {
+                        (customSession
+                            ?: LocalTerminalManager.sessions.value.find { it.id == LocalTerminalManager.activeSessionId.value }
+                            ?: activeSession).write(pasted)
+                    }
+                }
+                else -> {
+                    val kc = TerminalExtraKeys.keyCodeOf(upper) ?: when (spec.key) {
+                        "/" -> KeyEvent.KEYCODE_SLASH
+                        "-" -> KeyEvent.KEYCODE_MINUS
+                        else -> if (spec.key.length == 1 && spec.key[0].lowercaseChar() in 'a'..'z') {
+                            KeyEvent.KEYCODE_A + (spec.key[0].lowercaseChar() - 'a')
+                        } else 0
+                    }
+                    sendKeyToTerminal(kc, fallbackForKey(spec.key))
+                }
+            }
+        }
     }
 
     DisposableEffect(activeSession, currentTerminalView) {
@@ -578,6 +656,19 @@ fun LocalTerminalContent(
                                             }
                                         }
                                         val isCtrl = e.isCtrlPressed || ctrlState != ModifierState.OFF
+                                        val isAlt = e.isAltPressed || altState != ModifierState.OFF
+                                        val isShift = e.isShiftPressed || shiftState != ModifierState.OFF
+                                        val matched = TerminalExtraKeys.matchShortcut(sessionShortcuts, keyCode, isCtrl, isAlt, isShift)
+                                        if (matched != null) {
+                                            when (matched) {
+                                                SessionShortcutAction.PREVIOUS_SESSION -> LocalTerminalManager.selectPreviousSession(ctx)
+                                                SessionShortcutAction.NEXT_SESSION -> LocalTerminalManager.selectNextSession(ctx)
+                                                SessionShortcutAction.CREATE_SESSION -> LocalTerminalManager.createNewSession(ctx)
+                                                SessionShortcutAction.RENAME_SESSION -> isTabsMenuExpanded = true
+                                            }
+                                            if (ctrlState == ModifierState.ONE_SHOT) ctrlState = ModifierState.OFF
+                                            return true
+                                        }
                                         if (isCtrl) {
                                             when (keyCode) {
                                                 KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> {
@@ -764,85 +855,113 @@ fun LocalTerminalContent(
                 }
             }
 
-            // Classic Minimalist 2-Row Transparent Extra-Keys Toolbar (Exact AntiGem)
-            Column(
+            // Dynamic Customizable Extra-Keys & Text-Input Pager (swipe horizontally between Extra Keys and Text Composer)
+            val toolbarPagerState = rememberPagerState(pageCount = { 2 })
+            HorizontalPager(
+                state = toolbarPagerState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(backgroundColor)
-                    .padding(horizontal = 4.dp, vertical = 3.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                // ROW 1: ESC | / | - | HOME | ↑ | END | PGUP
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    ExtraKey(label = "ESC", modifier = Modifier.weight(1f).testTag("extra_key_esc")) {
-                        sendKeyToTerminal(KeyEvent.KEYCODE_ESCAPE, "\u001B")
-                    }
-                    ExtraKey(label = "/", enableRepeat = true, modifier = Modifier.weight(1f).testTag("extra_key_slash")) {
-                        sendKeyToTerminal(KeyEvent.KEYCODE_SLASH, "/")
-                    }
-                    ExtraKey(label = "-", enableRepeat = true, modifier = Modifier.weight(1f).testTag("extra_key_dash")) {
-                        sendKeyToTerminal(KeyEvent.KEYCODE_MINUS, "-")
-                    }
-                    ExtraKey(label = "HOME", modifier = Modifier.weight(1f).testTag("extra_key_home")) {
-                        sendKeyToTerminal(KeyEvent.KEYCODE_MOVE_HOME, "\u0001")
-                    }
-                    ExtraKey(label = "↑", enableRepeat = true, modifier = Modifier.weight(1f).testTag("extra_key_up")) {
-                        sendKeyToTerminal(KeyEvent.KEYCODE_DPAD_UP, "\u001B[A")
-                    }
-                    ExtraKey(label = "END", modifier = Modifier.weight(1f).testTag("extra_key_end")) {
-                        sendKeyToTerminal(KeyEvent.KEYCODE_MOVE_END, "\u0005")
-                    }
-                    ExtraKey(label = "PGUP", enableRepeat = true, modifier = Modifier.weight(1f).testTag("extra_key_pgup")) {
-                        sendKeyToTerminal(KeyEvent.KEYCODE_PAGE_UP, "\u001B[5~")
-                    }
-                }
-
-                // ROW 2: ↹ (TAB) | CTRL | ALT | ← | ↓ | → | PGDN
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    ExtraKey(label = "↹", enableRepeat = true, modifier = Modifier.weight(1f).testTag("extra_key_tab")) {
-                        sendKeyToTerminal(KeyEvent.KEYCODE_TAB, "\t")
-                    }
-                    ExtraKey(
-                        label = "CTRL",
-                        isActive = ctrlState != ModifierState.OFF,
-                        isLocked = ctrlState == ModifierState.LOCKED,
-                        modifier = Modifier.weight(1f).testTag("extra_key_ctrl"),
-                        onClick = {
-                            ctrlState = if (ctrlState == ModifierState.OFF) ModifierState.ONE_SHOT else ModifierState.OFF
-                        },
-                        onLongClick = {
-                            ctrlState = if (ctrlState == ModifierState.LOCKED) ModifierState.OFF else ModifierState.LOCKED
+            ) { page ->
+                if (page == 0) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 3.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        extraKeyRows.forEach { rowSpecs ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                rowSpecs.forEach { spec ->
+                                    val upper = spec.key.trim().uppercase()
+                                    val tagMod = Modifier.weight(1f).testTag("extra_key_${spec.testTagSuffix()}")
+                                    when {
+                                        !spec.macro && upper == "CTRL" -> ExtraKey(
+                                            label = spec.effectiveLabel(),
+                                            popupLabel = spec.popup?.effectiveLabel(),
+                                            isActive = ctrlState != ModifierState.OFF,
+                                            isLocked = ctrlState == ModifierState.LOCKED,
+                                            modifier = tagMod,
+                                            onSwipeUp = spec.popup?.let { p -> { dispatchExtraKeySpec(p) } },
+                                            onClick = { ctrlState = if (ctrlState == ModifierState.OFF) ModifierState.ONE_SHOT else ModifierState.OFF },
+                                            onLongClick = { ctrlState = if (ctrlState == ModifierState.LOCKED) ModifierState.OFF else ModifierState.LOCKED }
+                                        )
+                                        !spec.macro && upper == "ALT" -> ExtraKey(
+                                            label = spec.effectiveLabel(),
+                                            popupLabel = spec.popup?.effectiveLabel(),
+                                            isActive = altState != ModifierState.OFF,
+                                            isLocked = altState == ModifierState.LOCKED,
+                                            modifier = tagMod,
+                                            onSwipeUp = spec.popup?.let { p -> { dispatchExtraKeySpec(p) } },
+                                            onClick = { altState = if (altState == ModifierState.OFF) ModifierState.ONE_SHOT else ModifierState.OFF },
+                                            onLongClick = { altState = if (altState == ModifierState.LOCKED) ModifierState.OFF else ModifierState.LOCKED }
+                                        )
+                                        !spec.macro && upper == "SHIFT" -> ExtraKey(
+                                            label = spec.effectiveLabel(),
+                                            popupLabel = spec.popup?.effectiveLabel(),
+                                            isActive = shiftState != ModifierState.OFF,
+                                            isLocked = shiftState == ModifierState.LOCKED,
+                                            modifier = tagMod,
+                                            onSwipeUp = spec.popup?.let { p -> { dispatchExtraKeySpec(p) } },
+                                            onClick = { shiftState = if (shiftState == ModifierState.OFF) ModifierState.ONE_SHOT else ModifierState.OFF },
+                                            onLongClick = { shiftState = if (shiftState == ModifierState.LOCKED) ModifierState.OFF else ModifierState.LOCKED }
+                                        )
+                                        !spec.macro && upper == "FN" -> ExtraKey(
+                                            label = spec.effectiveLabel(),
+                                            popupLabel = spec.popup?.effectiveLabel(),
+                                            isActive = fnState != ModifierState.OFF,
+                                            isLocked = fnState == ModifierState.LOCKED,
+                                            modifier = tagMod,
+                                            onSwipeUp = spec.popup?.let { p -> { dispatchExtraKeySpec(p) } },
+                                            onClick = { fnState = if (fnState == ModifierState.OFF) ModifierState.ONE_SHOT else ModifierState.OFF },
+                                            onLongClick = { fnState = if (fnState == ModifierState.LOCKED) ModifierState.OFF else ModifierState.LOCKED }
+                                        )
+                                        else -> {
+                                            val repeater = !spec.macro && upper in setOf("/", "-", "UP", "DOWN", "LEFT", "RIGHT", "PGUP", "PGDN", "TAB", "BKSP", "DEL", "SPACE")
+                                            ExtraKey(
+                                                label = spec.effectiveLabel(),
+                                                popupLabel = spec.popup?.effectiveLabel(),
+                                                enableRepeat = repeater,
+                                                modifier = tagMod,
+                                                onSwipeUp = spec.popup?.let { p -> { dispatchExtraKeySpec(p) } },
+                                                onClick = { dispatchExtraKeySpec(spec) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    )
-                    ExtraKey(
-                        label = "ALT",
-                        isActive = altState != ModifierState.OFF,
-                        isLocked = altState == ModifierState.LOCKED,
-                        modifier = Modifier.weight(1f).testTag("extra_key_alt"),
-                        onClick = {
-                            altState = if (altState == ModifierState.OFF) ModifierState.ONE_SHOT else ModifierState.OFF
-                        },
-                        onLongClick = {
-                            altState = if (altState == ModifierState.LOCKED) ModifierState.OFF else ModifierState.LOCKED
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = textComposerInput,
+                            onValueChange = { textComposerInput = it },
+                            placeholder = { Text("Compose line to send...", fontSize = 12.sp, color = TerminalTextMuted) },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                if (textComposerInput.isNotEmpty()) {
+                                    activeSession.write(textComposerInput + "\r")
+                                    textComposerInput = ""
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentTerracotta),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("Send", fontSize = 12.sp)
                         }
-                    )
-                    ExtraKey(label = "←", enableRepeat = true, modifier = Modifier.weight(1f).testTag("extra_key_left")) {
-                        sendKeyToTerminal(KeyEvent.KEYCODE_DPAD_LEFT, "\u001B[D")
-                    }
-                    ExtraKey(label = "↓", enableRepeat = true, modifier = Modifier.weight(1f).testTag("extra_key_down")) {
-                        sendKeyToTerminal(KeyEvent.KEYCODE_DPAD_DOWN, "\u001B[B")
-                    }
-                    ExtraKey(label = "→", enableRepeat = true, modifier = Modifier.weight(1f).testTag("extra_key_right")) {
-                        sendKeyToTerminal(KeyEvent.KEYCODE_DPAD_RIGHT, "\u001B[C")
-                    }
-                    ExtraKey(label = "PGDN", enableRepeat = true, modifier = Modifier.weight(1f).testTag("extra_key_pgdn")) {
-                        sendKeyToTerminal(KeyEvent.KEYCODE_PAGE_DOWN, "\u001B[6~")
                     }
                 }
             }
@@ -1141,36 +1260,62 @@ fun LocalTerminalContent(
 @Composable
 private fun ExtraKey(
     label: String,
+    popupLabel: String? = null,
     isActive: Boolean = false,
     isLocked: Boolean = false,
     modifier: Modifier = Modifier,
     enableRepeat: Boolean = false,
+    onSwipeUp: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val currentOnClick by rememberUpdatedState(onClick)
     val currentOnLongClick by rememberUpdatedState(onLongClick)
+    val currentOnSwipeUp by rememberUpdatedState(onSwipeUp)
     val scope = rememberCoroutineScope()
     var isPressed by remember { mutableStateOf(false) }
 
-    val keyModifier = if (enableRepeat) {
-        modifier.pointerInput(Unit) {
+    val keyModifier = if (enableRepeat || onSwipeUp != null) {
+        modifier.pointerInput(enableRepeat, onSwipeUp != null) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
                 down.consume()
                 isPressed = true
-                currentOnClick()
-                val repeatJob = scope.launch {
-                    delay(350)
-                    while (true) {
-                        currentOnClick()
-                        delay(55)
+                var swipedUp = false
+                val repeatJob = if (enableRepeat) {
+                    currentOnClick()
+                    scope.launch {
+                        delay(350)
+                        while (true) {
+                            currentOnClick()
+                            delay(55)
+                        }
                     }
-                }
+                } else null
                 try {
-                    waitForUpOrCancellation()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            if (!enableRepeat && !swipedUp) {
+                                if (currentOnLongClick != null && (change.uptimeMillis - down.uptimeMillis) > 450L) {
+                                    currentOnLongClick?.invoke()
+                                } else {
+                                    currentOnClick()
+                                }
+                            }
+                            break
+                        }
+                        if (currentOnSwipeUp != null && !swipedUp && (down.position.y - change.position.y) > 28f) {
+                            swipedUp = true
+                            repeatJob?.cancel()
+                            currentOnSwipeUp?.invoke()
+                            change.consume()
+                        }
+                    }
                 } finally {
-                    repeatJob.cancel()
+                    repeatJob?.cancel()
                     isPressed = false
                 }
             }
@@ -1225,6 +1370,17 @@ private fun ExtraKey(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
+            if (!popupLabel.isNullOrBlank()) {
+                Text(
+                    text = popupLabel,
+                    fontSize = 8.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = textColor.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 3.dp, top = 1.dp)
+                )
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center

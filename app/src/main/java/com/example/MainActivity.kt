@@ -31,9 +31,11 @@ class MainActivity : ComponentActivity() {
         com.jarvisai.assistant.util.IndiaTimeUtils.enforceProcessIndiaTimeZone()
         super.onCreate(savedInstanceState)
 
+        com.jarvisai.assistant.data.homescreen.HomeRouter.handle(applicationContext, intent)
         configureLockScreenWakeup(intent)
         enableEdgeToEdge()
 
+        com.jarvisai.assistant.ui.chat.JarvisViewModelHolder.register(jarvisViewModel)
         setContent {
             JarvisApp(viewModel = jarvisViewModel)
         }
@@ -49,6 +51,10 @@ class MainActivity : ComponentActivity() {
         com.jarvisai.assistant.ui.voice.AgyVoiceBubble.registerBridgeHooks()
         com.jarvisai.assistant.voice.agy.AgyVoicePreferences.init(applicationContext)
         com.jarvisai.assistant.voice.agy.VoiceCallLauncher.publishShortcut(applicationContext)
+        com.jarvisai.assistant.data.homescreen.HomeSnapshot.start(applicationContext, jarvisViewModel)
+        com.jarvisai.assistant.data.homescreen.HomeLinks.resignOnce(applicationContext)
+        com.jarvisai.assistant.ui.homescreen.HomeWidgets.redrawOncePerVersion(applicationContext)
+        com.jarvisai.assistant.ui.homescreen.HomeWidgets.publishPreviews(applicationContext)
 
         runCatching {
             com.jarvisai.assistant.service.HermesConsciousnessVault.ensureInitialized(applicationContext)
@@ -211,6 +217,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         configureLockScreenWakeup(intent)
+        onNewIntentAfterConfig@ run {
+            com.jarvisai.assistant.data.homescreen.HomeRouter.handle(applicationContext, intent)
+        }
     }
 
     private fun configureLockScreenWakeup(incomingIntent: Intent?) {

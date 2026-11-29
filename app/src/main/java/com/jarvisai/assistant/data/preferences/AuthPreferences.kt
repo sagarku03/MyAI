@@ -616,6 +616,30 @@ class AuthPreferences private constructor(context: Context) {
         prefs.edit().putString("default_approval_scope", scope).apply()
     }
 
+    private val _terminalExtraKeys by lazy { MutableStateFlow(getTerminalExtraKeysSync()) }
+    val terminalExtraKeys: StateFlow<String?> get() = _terminalExtraKeys.asStateFlow()
+
+    private val _terminalSessionShortcuts by lazy { MutableStateFlow(getTerminalSessionShortcutsSync()) }
+    val terminalSessionShortcuts: StateFlow<String?> get() = _terminalSessionShortcuts.asStateFlow()
+
+    fun getTerminalExtraKeysSync(): String? = prefs.getString("terminal_extra_keys", null)
+
+    fun saveTerminalExtraKeys(json: String?) {
+        prefs.edit().apply {
+            if (json.isNullOrBlank()) remove("terminal_extra_keys") else putString("terminal_extra_keys", json)
+        }.apply()
+        _terminalExtraKeys.value = json?.takeIf { it.isNotBlank() }
+    }
+
+    fun getTerminalSessionShortcutsSync(): String? = prefs.getString("terminal_session_shortcuts", null)
+
+    fun saveTerminalSessionShortcuts(json: String?) {
+        prefs.edit().apply {
+            if (json.isNullOrBlank()) remove("terminal_session_shortcuts") else putString("terminal_session_shortcuts", json)
+        }.apply()
+        _terminalSessionShortcuts.value = json?.takeIf { it.isNotBlank() }
+    }
+
     fun getEdgeHeaderSync(): Pair<String, String> = currentEdgeHeaderName to currentEdgeHeaderValue
 
     fun saveEdgeHeaderSync(name: String, value: String) {

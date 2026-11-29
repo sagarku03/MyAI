@@ -39,7 +39,8 @@ data class ChatMessage(
     val costUsd: Double = 0.0,
     val timestampMs: Long = System.currentTimeMillis(),
     val isStreaming: Boolean = false,
-    val rawPayloadJson: String? = null
+    val rawPayloadJson: String? = null,
+    val checkpointKey: String? = null
 )
 
 /**
@@ -80,6 +81,8 @@ interface AgentChatBackend {
     fun forkConversation(id: String)
     fun retryConnections()
     fun onAppForegrounded()
+
+    fun checkpointKey(message: ChatMessage): String? = message.checkpointKey
 
     fun resolveApproval(requestId: String, allow: Boolean, alwaysAllowForSession: Boolean = false) {}
     fun submitQuestionAnswers(toolCall: ToolCall, responses: List<ChoiceResponseItem>) {}
