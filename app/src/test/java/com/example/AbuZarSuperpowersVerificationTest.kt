@@ -729,4 +729,215 @@ class AbuZarSuperpowersVerificationTest {
         assertFalse(friendly.contains("No address associated with hostname"))
         assertTrue(friendly.contains("DNS", ignoreCase = true) || friendly.contains("Internet", ignoreCase = true))
     }
+
+    @Test
+    fun `test 17 Observe-Think-Act parity SkillMemory replay goal-scored hierarchy parse retry swipe press_home and live event queue`() = runBlocking {
+        com.jarvisai.assistant.service.JarvisAccessibilityService.testOverrideEnabledState = true
+        com.jarvisai.assistant.service.TaskSkillMemoryStore.clearLearnedSkills(context)
+        val originalKeyProvider = com.jarvisai.assistant.service.TaskExecutor.defaultApiKeyProvider
+        try {
+            // 1. Verify Goal-Relevance Node Scoring in compressScreenHierarchy preserves deep goal-matching node
+            val manyElements = (0 until 20).map { idx ->
+                val isTarget = idx == 18
+                com.jarvisai.assistant.service.ScreenElementSnapshot(
+                    index = idx,
+                    text = if (isTarget) "Dark Mode" else "Generic Row $idx",
+                    contentDescription = "",
+                    viewIdResourceName = if (isTarget) "com.android.settings:id/dark_mode_switch" else "com.android.settings:id/row_$idx",
+                    className = "android.widget.TextView",
+                    packageName = "com.android.settings",
+                    isClickable = true,
+                    isEditable = false,
+                    isScrollable = false,
+                    isFocusable = true,
+                    boundsInScreen = "[40,${idx * 80}][800,${idx * 80 + 70}]"
+                )
+            }
+            val denseSnapshot = com.jarvisai.assistant.service.ScreenContextSnapshot(
+                activePackageName = "com.android.settings",
+                windowTitle = "Display",
+                serviceEnabled = true,
+                elements = manyElements
+            )
+            val compressedGoalScreen = com.jarvisai.assistant.service.TaskExecutor.compressScreenHierarchy(
+                snapshot = denseSnapshot,
+                maxNodes = 8,
+                goal = "Turn on Dark Mode toggle"
+            )
+            assertTrue(
+                "Goal-scored compression must preserve deep node #18 'Dark Mode' when maxNodes=8",
+                compressedGoalScreen.contains("[#18] \"Dark Mode\"")
+            )
+
+            // 2. Verify swipe + press_home JSON normalization & execution + 3-attempt parse error self-correction
+            val parsedFlatSwipe = com.jarvisai.assistant.service.TaskExecutor.parseAgentDecisionJson(
+                """{"action":"swipe","startX":120,"startY":900,"endX":120,"endY":300,"reasoning":"swipe up"}"""
+            )
+            assertNotNull(parsedFlatSwipe)
+            assertEquals("swipe", parsedFlatSwipe?.action)
+            assertEquals(900, parsedFlatSwipe?.params?.optInt("startY"))
+
+            val parsedHome = com.jarvisai.assistant.service.TaskExecutor.parseAgentDecisionJson(
+                """{"action":"go_home","reasoning":"return home"}"""
+            )
+            assertEquals("press_home", parsedHome?.action)
+
+            var swipedCoords: List<Int>? = null
+            var homeGlobalPressed = false
+            com.jarvisai.assistant.service.JarvisAccessibilityService.testSwipeHandler = { sx, sy, ex, ey ->
+                swipedCoords = listOf(sx, sy, ex, ey)
+                true
+            }
+            com.jarvisai.assistant.service.JarvisAccessibilityService.testGlobalActionHandler = { code ->
+                if (code == android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME) {
+                    homeGlobalPressed = true
+                    true
+                } else {
+                    false
+                }
+            }
+            val mockRoot = android.view.accessibility.AccessibilityNodeInfo.obtain().apply {
+                packageName = "com.example.demo"
+                className = "android.widget.FrameLayout"
+                isVisibleToUser = true
+                text = "Continue"
+                isClickable = true
+            }
+            com.jarvisai.assistant.service.JarvisAccessibilityService.testOverrideRootNodeProvider = { mockRoot }
+
+            val observedHistoryAtStep3 = mutableListOf<String>()
+            com.jarvisai.assistant.service.TaskExecutor.testDecisionOverride = { _, _, history, stepIndex ->
+                when (stepIndex) {
+                    1 -> "I will swipe now without JSON."
+                    2 -> "{not_valid_json"
+                    3 -> {
+                        observedHistoryAtStep3.addAll(history)
+                        """{"action":"swipe","params":{"startX":540,"startY":1600,"endX":540,"endY":600},"reasoning":"Swipe up","is_complete":false}"""
+                    }
+                    4 -> """{"action":"press_home","params":{},"reasoning":"Go home","is_complete":false}"""
+                    else -> """{"action":"done","params":{"spoken_summary":"Swiped and returned home."},"reasoning":"Complete","is_complete":true}"""
+                }
+            }
+            val retryAndActionResult = com.jarvisai.assistant.service.TaskExecutor.executeTask(
+                context = context,
+                goal = "Swipe feed and return home",
+                maxSteps = 8
+            )
+            assertTrue("Loop must recover after 2 malformed JSON outputs", retryAndActionResult.completed)
+            assertEquals(listOf(540, 1600, 540, 600), swipedCoords)
+            assertTrue("press_home must trigger GLOBAL_ACTION_HOME", homeGlobalPressed)
+            assertTrue(observedHistoryAtStep3.any { it.contains("FORMAT_ERROR #1") })
+            assertTrue(observedHistoryAtStep3.any { it.contains("FORMAT_ERROR #2") })
+            assertEquals(2, retryAndActionResult.stepLogs.count { it.actionName == "JSON_PARSE_RETRY" })
+
+            // 3. Verify TaskSkillMemoryStore entity safety guard + zero-LLM auto-replay + stale skill pruning
+            com.jarvisai.assistant.service.TaskExecutor.testDecisionOverride = null
+            com.jarvisai.assistant.service.TaskSkillMemoryStore.saveLearnedSkill(
+                context = context,
+                goal = "Open YouTube and subscribe to MrBeast channel",
+                targetPackage = "com.google.android.youtube",
+                steps = listOf(
+                    com.jarvisai.assistant.service.SkillStepRecord(
+                        action = "click_text",
+                        params = JSONObject().put("text", "Continue")
+                    ),
+                    com.jarvisai.assistant.service.SkillStepRecord(
+                        action = "swipe",
+                        params = JSONObject().put("startX", 500).put("startY", 1500).put("endX", 500).put("endY", 500)
+                    )
+                )
+            )
+            // Entity-safe fuzzy matcher must NEVER falsely match a different channel name!
+            val wrongChannelMatch = com.jarvisai.assistant.service.TaskSkillMemoryStore.findMatchingSkill(
+                context,
+                "Open YouTube and subscribe to CarryMinati channel"
+            )
+            assertEquals(null, wrongChannelMatch)
+
+            // Exact repeat goal replays directly from Skill Memory with ZERO LLM calls
+            swipedCoords = null
+            com.jarvisai.assistant.service.TaskSkillMemoryStore.saveLearnedSkill(
+                context = context,
+                goal = "Tap Continue and swipe feed",
+                targetPackage = "com.example.demo",
+                steps = listOf(
+                    com.jarvisai.assistant.service.SkillStepRecord(
+                        action = "click_text",
+                        params = JSONObject().put("text", "Continue")
+                    ),
+                    com.jarvisai.assistant.service.SkillStepRecord(
+                        action = "swipe",
+                        params = JSONObject().put("startX", 540).put("startY", 1400).put("endX", 540).put("endY", 400)
+                    )
+                )
+            )
+            val replayResult = com.jarvisai.assistant.service.TaskExecutor.executeTask(
+                context = context,
+                goal = "Tap Continue and swipe feed",
+                maxSteps = 6
+            )
+            assertTrue("Skill memory replay must complete with testDecisionOverride == null", replayResult.completed)
+            assertEquals(2, replayResult.stepsExecuted)
+            assertEquals(listOf(540, 1400, 540, 400), swipedCoords)
+            assertTrue(replayResult.stepLogs.any { it.actionName == "SKILL_MEMORY_HIT" })
+
+            // Stale skill whose UI target is missing must fail replay, prune itself, and log SKILL_REPLAY_FALLBACK
+            com.jarvisai.assistant.service.TaskSkillMemoryStore.clearLearnedSkills(context)
+            com.jarvisai.assistant.service.TaskSkillMemoryStore.saveLearnedSkill(
+                context = context,
+                goal = "Click Missing Stale Toggle",
+                targetPackage = "com.example.demo",
+                steps = listOf(
+                    com.jarvisai.assistant.service.SkillStepRecord(
+                        action = "click_text",
+                        params = JSONObject().put("text", "NonExistentStaleButtonXYZ")
+                    )
+                )
+            )
+            val staleReplayResult = com.jarvisai.assistant.service.TaskExecutor.executeTask(
+                context = context,
+                goal = "Click Missing Stale Toggle",
+                maxSteps = 2,
+                apiKey = ""
+            )
+            assertFalse(staleReplayResult.completed)
+            assertTrue(staleReplayResult.stepLogs.any { it.actionName == "SKILL_REPLAY_FALLBACK" })
+            assertEquals(0, com.jarvisai.assistant.service.TaskSkillMemoryStore.getLearnedSkillCount(context))
+
+            // 4. Verify GeminiLiveVoiceManager queues background/fallback events during active setup/reconnect window
+            val liveManager = com.jarvisai.assistant.service.GeminiLiveVoiceManager(
+                context = context,
+                geminiApiService = com.jarvisai.assistant.data.network.GeminiApiService(),
+                toolExecutor = liveExecutor
+            )
+            liveManager.setSessionActiveForTest(true)
+            assertTrue(liveManager.injectBackgroundAgentEventToLive("[BACKGROUND SCREEN OPERATOR COMPLETED]: Done."))
+            assertTrue(liveManager.notifyExternalFallbackResult("flashlight on", "Flashlight ON kar di hai.", true))
+            assertEquals(2, liveManager.getPendingBackgroundEventsCount())
+            liveManager.setSessionActiveForTest(false)
+            assertEquals(0, liveManager.getPendingBackgroundEventsCount())
+
+            // 5. Verify AgenticMobileEngine preserves TaskExecutor.defaultApiKeyProvider instead of overwriting with blank
+            com.jarvisai.assistant.service.TaskExecutor.defaultApiKeyProvider = { "AIzaPreservedKey123" }
+            val mobileEngine = com.jarvisai.assistant.service.AgenticMobileEngine(
+                context = context,
+                phoneActionManager = phoneActionManager,
+                phoneControlsManager = phoneControlsManager
+            )
+            com.jarvisai.assistant.service.TaskExecutor.testDecisionOverride = { _, _, _, _ ->
+                """{"action":"done","params":{"spoken_summary":"Done"},"is_complete":true}"""
+            }
+            val engineRes = mobileEngine.runAutonomousGoal("Check current screen")
+            assertTrue(engineRes.completed)
+            assertEquals("AIzaPreservedKey123", com.jarvisai.assistant.service.TaskExecutor.defaultApiKeyProvider())
+        } finally {
+            com.jarvisai.assistant.service.TaskSkillMemoryStore.clearLearnedSkills(context)
+            com.jarvisai.assistant.service.TaskExecutor.defaultApiKeyProvider = originalKeyProvider
+            com.jarvisai.assistant.service.TaskExecutor.testDecisionOverride = null
+            com.jarvisai.assistant.service.JarvisAccessibilityService.testSwipeHandler = null
+            com.jarvisai.assistant.service.JarvisAccessibilityService.testGlobalActionHandler = null
+            com.jarvisai.assistant.service.JarvisAccessibilityService.testOverrideRootNodeProvider = null
+            com.jarvisai.assistant.service.JarvisAccessibilityService.testOverrideEnabledState = null
+        }
+    }
 }

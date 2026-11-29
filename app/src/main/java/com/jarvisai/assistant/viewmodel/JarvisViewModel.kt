@@ -1425,7 +1425,7 @@ class JarvisViewModel(
             // Wait 850ms for action commands (1500ms otherwise) so native Gemini Live toolCall executes cleanly without losing speed
             val fallbackWaitMs = if (IntentRouter.isActionOrientedUtterance(utterance) ||
                 IntentRouter.isCompoundMultiStepGoal(utterance.lowercase())
-            ) 850L else 1500L
+            ) 1250L else 1500L
             kotlinx.coroutines.delay(fallbackWaitMs)
             if (!liveVoiceManager.wasToolCalledForCurrentTurn() && !liveVoiceManager.isExternalOrActiveTaskRunning()) {
                 val followUp = ConversationContextManager.resolveContextualFollowUp(utterance)
@@ -1439,6 +1439,11 @@ class JarvisViewModel(
                                 args = lastTool.second
                             )
                             liveVoiceManager.appendSystemNotice(outcome.spokenHinglishSummary)
+                            liveVoiceManager.notifyExternalFallbackResult(
+                                command = utterance,
+                                summary = outcome.spokenHinglishSummary,
+                                executed = outcome.executed
+                            )
                             _phoneControlFeedback.value = ActionResult(
                                 success = outcome.executed,
                                 message = outcome.spokenHinglishSummary
@@ -1466,6 +1471,11 @@ class JarvisViewModel(
                         val actionOutcome = phoneActionManager.detectAndExecuteCommand(resolvedCommand)
                         if (actionOutcome.isPhoneCommand) {
                             liveVoiceManager.appendSystemNotice(actionOutcome.spokenHinglishResponse)
+                            liveVoiceManager.notifyExternalFallbackResult(
+                                command = resolvedCommand,
+                                summary = actionOutcome.spokenHinglishResponse,
+                                executed = actionOutcome.executedSuccessfully
+                            )
                             _phoneControlFeedback.value = ActionResult(
                                 success = actionOutcome.executedSuccessfully,
                                 message = actionOutcome.spokenHinglishResponse
@@ -2145,7 +2155,7 @@ class JarvisViewModel(
                     TaskExecutor.executeTask(
                         context = appContext,
                         goal = resolvedExecutablePrompt,
-                        maxSteps = 12,
+                        maxSteps = settings.maxAutonomousSteps.coerceIn(8, 35),
                         apiKey = secureApiKeyManager.getApiKey(),
                         modelId = targetScreenModel,
                         geminiApiService = geminiApiService,

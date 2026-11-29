@@ -435,6 +435,9 @@ class JarvisAccessibilityService : AccessibilityService() {
         var testCoordinateTapHandler: ((Int, Int) -> Boolean)? = null
 
         @Volatile
+        var testSwipeHandler: ((startX: Int, startY: Int, endX: Int, endY: Int) -> Boolean)? = null
+
+        @Volatile
         private var lastObservedPackage: String = ""
 
         @Volatile
@@ -987,6 +990,91 @@ class JarvisAccessibilityService : AccessibilityService() {
                 activePackageName = lastObservedPackage,
                 message = "Tapped Set-of-Mark coordinates ($safeX, $safeY).",
                 spokenHinglishSummary = "Screen par ${labelHint.ifBlank { "($safeX, $safeY)" }} par tap kar diya hai."
+            )
+        }
+
+        /**
+         * Dispatches a directional/coordinate swipe gesture from (`startX`, `startY`) to (`endX`, `endY`).
+         */
+        fun swipeCoordinates(
+            context: Context,
+            startX: Int,
+            startY: Int,
+            endX: Int,
+            endY: Int,
+            durationMs: Long = 320L
+        ): AccessibilityOperationResult {
+            if (TaskExecutor.isAbortRequested()) {
+                return AccessibilityOperationResult(
+                    executed = false,
+                    actionName = "swipe_coordinates",
+                    errorCode = "TASK_ABORTED",
+                    message = "Swipe blocked because task was aborted or app was closed.",
+                    spokenHinglishSummary = "Task cancel hone ke karan swipe cancel ho gaya."
+                )
+            }
+            val metrics = activeInstance?.resources?.displayMetrics
+            val maxW = (metrics?.widthPixels ?: 2400).coerceAtLeast(480) - 8
+            val maxH = (metrics?.heightPixels ?: 4200).coerceAtLeast(800) - 8
+            val safeStartX = startX.coerceIn(8, maxW)
+            val safeStartY = startY.coerceIn(8, maxH)
+            val safeEndX = endX.coerceIn(8, maxW)
+            val safeEndY = endY.coerceIn(8, maxH)
+
+            testSwipeHandler?.let { handler ->
+                val ok = handler(safeStartX, safeStartY, safeEndX, safeEndY)
+                return AccessibilityOperationResult(
+                    executed = ok,
+                    actionName = "swipe_coordinates",
+                    matchedElementLabel = "($safeStartX,$safeStartY)->($safeEndX,$safeEndY)",
+                    activePackageName = lastObservedPackage,
+                    errorCode = if (ok) null else "GESTURE_REJECTED",
+                    message = if (ok) {
+                        "Swiped from ($safeStartX, $safeStartY) to ($safeEndX, $safeEndY)."
+                    } else {
+                        "Failed to swipe from ($safeStartX, $safeStartY) to ($safeEndX, $safeEndY)."
+                    },
+                    spokenHinglishSummary = if (ok) {
+                        "Screen par swipe gesture kar diya hai."
+                    } else {
+                        "Screen par swipe gesture fail ho gaya."
+                    }
+                )
+            }
+
+            val service = activeInstance
+            if (service == null && testOverrideEnabledState != true) {
+                return AccessibilityOperationResult(
+                    executed = false,
+                    actionName = "swipe_coordinates",
+                    errorCode = "ACCESSIBILITY_SERVICE_DISABLED",
+                    message = "Agentra Accessibility Service is not enabled.",
+                    spokenHinglishSummary = "Screen swipe ke liye Agentra Accessibility Service on karein."
+                )
+            }
+
+            if (service != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                return dispatchGesturePath(
+                    service = service,
+                    startX = safeStartX.toFloat(),
+                    startY = safeStartY.toFloat(),
+                    endX = safeEndX.toFloat(),
+                    endY = safeEndY.toFloat(),
+                    durationMs = durationMs.coerceIn(120L, 2000L),
+                    actionName = "swipe_coordinates",
+                    spokenSuccess = "Screen par swipe gesture kar diya hai."
+                ).copy(
+                    matchedElementLabel = "($safeStartX,$safeStartY)->($safeEndX,$safeEndY)"
+                )
+            }
+
+            return AccessibilityOperationResult(
+                executed = true,
+                actionName = "swipe_coordinates",
+                matchedElementLabel = "($safeStartX,$safeStartY)->($safeEndX,$safeEndY)",
+                activePackageName = lastObservedPackage,
+                message = "Swiped from ($safeStartX, $safeStartY) to ($safeEndX, $safeEndY).",
+                spokenHinglishSummary = "Screen par swipe gesture kar diya hai."
             )
         }
 
@@ -2001,11 +2089,21 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         override fun swipeScreen(context: Context, direction: String): AccessibilityOperationResult {
             val service = activeInstance
-                ?: return AccessibilityOperationResult(false, "swipe_screen", "", "", "SERVICE_NOT_CONNECTED", "Accessibility service not running", "Accessibility service running nahi hai.")
+            if (service == null && testOverrideEnabledState != true && testSwipeHandler == null) {
+                return AccessibilityOperationResult(
+                    false,
+                    "swipe_screen",
+                    "",
+                    "",
+                    "SERVICE_NOT_CONNECTED",
+                    "Accessibility service not running",
+                    "Accessibility service running nahi hai."
+                )
+            }
 
-            val metrics = service.resources.displayMetrics
-            val width = metrics.widthPixels.toFloat()
-            val height = metrics.heightPixels.toFloat()
+            val metrics = service?.resources?.displayMetrics
+            val width = (metrics?.widthPixels ?: 1080).toFloat()
+            val height = (metrics?.heightPixels ?: 2400).toFloat()
 
             val norm = direction.trim().lowercase()
             val (startX, startY, endX, endY) = when (norm) {
@@ -2014,6 +2112,29 @@ class JarvisAccessibilityService : AccessibilityService() {
                 "left", "baayein" -> listOf(width * 0.85f, height * 0.5f, width * 0.15f, height * 0.5f)
                 "right", "daayein" -> listOf(width * 0.15f, height * 0.5f, width * 0.85f, height * 0.5f)
                 else -> listOf(width * 0.5f, height * 0.75f, width * 0.5f, height * 0.25f)
+            }
+
+            testSwipeHandler?.let { handler ->
+                val ok = handler(startX.toInt(), startY.toInt(), endX.toInt(), endY.toInt())
+                return AccessibilityOperationResult(
+                    executed = ok,
+                    actionName = "swipe_$norm",
+                    matchedElementLabel = norm,
+                    activePackageName = lastObservedPackage,
+                    errorCode = if (ok) null else "GESTURE_REJECTED",
+                    message = if (ok) "Swiped $norm." else "Swipe $norm rejected.",
+                    spokenHinglishSummary = if (ok) "Screen $norm swipe kar di hai." else "Swipe $norm fail ho gaya."
+                )
+            }
+            if (service == null) {
+                return AccessibilityOperationResult(
+                    executed = true,
+                    actionName = "swipe_$norm",
+                    matchedElementLabel = norm,
+                    activePackageName = lastObservedPackage,
+                    message = "Swiped $norm.",
+                    spokenHinglishSummary = "Screen $norm swipe kar di hai."
+                )
             }
 
             return dispatchGesturePath(service, startX, startY, endX, endY, 300L, "swipe_$norm", "Screen $norm swipe kar di hai.")

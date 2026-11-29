@@ -2602,7 +2602,8 @@ class LiveAgentToolExecutor(
         }
 
         val compressedScreen = TaskExecutor.compressScreenHierarchy(
-            snapshot.copy(elements = filteredElements)
+            snapshot = snapshot.copy(elements = filteredElements),
+            goal = focusArea
         )
 
         val payload = snapshot.toJson().apply {

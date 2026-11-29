@@ -267,14 +267,23 @@ class AgenticMobileEngine(
     ): AutonomousGoalResult {
         val cleanGoal = goalUtterance.trim()
         val safeMaxSteps = maxSteps.coerceIn(1, 50)
-        val resolvedApiKey = apiKey.ifBlank { defaultApiKeyProvider() }.trim()
+        val resolvedApiKey = apiKey.trim()
+            .ifBlank { defaultApiKeyProvider().trim() }
+            .ifBlank { TaskExecutor.defaultApiKeyProvider().trim() }
+            .ifBlank {
+                runCatching {
+                    com.jarvisai.assistant.security.SecureApiKeyManager(context.applicationContext).getApiKey()
+                }.getOrDefault("").trim()
+            }
         val resolvedModelId = modelId.trim().ifBlank { defaultModelIdProvider().trim().ifBlank { SupportedGeminiModels.DEFAULT_SCREEN_MODEL } }
         cancelLoopRequested = false
         _isAgenticLoopRunning.value = true
         _agenticStepLogs.value = emptyList()
 
         TaskExecutor.initialize(context)
-        TaskExecutor.defaultApiKeyProvider = { resolvedApiKey }
+        if (resolvedApiKey.isNotBlank()) {
+            TaskExecutor.defaultApiKeyProvider = { resolvedApiKey }
+        }
         TaskExecutor.defaultModelIdProvider = { resolvedModelId }
 
         return try {

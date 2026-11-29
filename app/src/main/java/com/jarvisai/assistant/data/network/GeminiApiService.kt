@@ -858,12 +858,16 @@ class GeminiApiService {
             Operate the Android device step-by-step to achieve the user's GOAL.
             Return strictly ONE valid JSON object:
             {
-              "action": "click_text" | "click_xy" | "type_text" | "scroll" | "press_enter" | "press_back" | "open_app" | "wait" | "done",
+              "action": "click_text" | "click_xy" | "type_text" | "scroll" | "swipe" | "press_enter" | "press_back" | "press_home" | "open_app" | "wait" | "done",
               "params": {
                 "text": "Exact visible text to click or text to type",
                 "target": "Optional input field hint",
                 "x": 540,
                 "y": 960,
+                "startX": 540,
+                "startY": 1600,
+                "endX": 540,
+                "endY": 600,
                 "direction": "down",
                 "app_name": "App name if open_app",
                 "spoken_summary": "Short Hinglish summary when done"
@@ -884,6 +888,7 @@ class GeminiApiService {
             - CRITICAL POPUP & MENU DIRECTIVE: When a 3-dots ('More options'), popup menu, or dropdown dialog is OPEN on screen, DO NOT SCROLL! Scrolling dismisses popup menus on Android. Directly select and click the target menu item (e.g. "Settings").
             - To tap a visible element by its text or contentDescription, choose "click_text" with "params": {"text": "<exact label>"}.
             - To search or input text, choose "type_text" with "params": {"text": "<query>"}.
+            - Use "swipe" with "startX"/"startY"/"endX"/"endY" (or "direction") for carousel swipes/sliders/custom gestures, and "press_home" when you need to return to Android Home screen.
         """.trimIndent()
 
         val userPrompt = buildString {

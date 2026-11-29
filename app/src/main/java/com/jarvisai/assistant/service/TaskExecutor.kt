@@ -21,7 +21,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
+
+internal class InvalidDecisionJsonException(message: String) : Exception(message)
 
 /**
  * Executes [block] on the Android Main Thread safely without deadlocking if the caller
@@ -65,7 +68,16 @@ data class AgentDecision(
             "click_xy" -> "${params.optInt("x", -1)},${params.optInt("y", -1)}"
             "type_text" -> "${params.optString("target", "").trim().lowercase()}:${params.optString("text", "").trim().lowercase()}"
             "scroll" -> params.optString("direction", "down").trim().lowercase()
+            "swipe" -> {
+                val sx = params.optInt("startX", params.optInt("start_x", -1))
+                val sy = params.optInt("startY", params.optInt("start_y", -1))
+                val ex = params.optInt("endX", params.optInt("end_x", -1))
+                val ey = params.optInt("endY", params.optInt("end_y", -1))
+                if (sx >= 0 || sy >= 0 || ex >= 0 || ey >= 0) "$sx,$sy->$ex,$ey"
+                else params.optString("direction", "up").trim().lowercase()
+            }
             "open_app" -> params.optString("app_name", params.optString("package_name", "")).trim().lowercase()
+            "press_home" -> "home"
             else -> ""
         }
         return "$normalizedAction($keyParam)"
@@ -491,6 +503,161 @@ object TaskExecutor {
         )
     }
 
+    private sealed class SkillReplayResult {
+        data object NoSkill : SkillReplayResult()
+        data object Aborted : SkillReplayResult()
+        data class Succeeded(
+            val skill: StoredTaskSkill,
+            val stepsExecuted: Int,
+            val trackedPackage: String,
+            val trackedAppName: String
+        ) : SkillReplayResult()
+        data class Fallback(val skill: StoredTaskSkill, val reason: String) : SkillReplayResult()
+    }
+
+    private suspend fun tryReplayMemorizedSkill(
+        context: Context,
+        cleanGoal: String,
+        safeMaxSteps: Int,
+        appLauncher: AppLauncherManager,
+        phoneControlsManager: PhoneControlsManager,
+        logs: MutableList<AgenticStepLog>,
+        history: MutableList<String>,
+        onStepLogUpdate: (List<AgenticStepLog>) -> Unit
+    ): SkillReplayResult {
+        val matchedSkill = TaskSkillMemoryStore.findMatchingSkill(context, cleanGoal)
+            ?: return SkillReplayResult.NoSkill
+
+        if (matchedSkill.steps.size > safeMaxSteps) {
+            return SkillReplayResult.Fallback(
+                matchedSkill,
+                "Saved skill requires ${matchedSkill.steps.size} steps > maxSteps=$safeMaxSteps"
+            )
+        }
+
+        // Never auto-replay steps touching safety-sensitive targets (payments/deletes/settings) without live Gatekeeper
+        for (rec in matchedSkill.steps) {
+            val d = AgentDecision(action = rec.action, params = rec.params, reasoning = rec.reasoning)
+            val label = describeDecisionTarget(d)
+            if (d.action.lowercase() in setOf("click_text", "click_xy", "type_text") &&
+                AgenticSafetyGatekeeper.isHighRiskTarget(label)
+            ) {
+                return SkillReplayResult.Fallback(
+                    matchedSkill,
+                    "Skill target '$label' requires live Safety Gatekeeper verification."
+                )
+            }
+        }
+
+        logs.add(
+            AgenticStepLog(
+                stepNumber = 1,
+                phase = "MEMORY",
+                actionName = "SKILL_MEMORY_HIT",
+                targetDescription = matchedSkill.goalSample.take(36),
+                succeeded = true,
+                summary = "Found learned skill (${matchedSkill.steps.size} steps, hits=${matchedSkill.successCount}). Replaying..."
+            )
+        )
+        publishLogs(logs, onStepLogUpdate)
+
+        var executedCount = 0
+        var trackedPkg = matchedSkill.targetPackage
+        var trackedApp = ""
+        var latestSnap = runOnMainSafe { JarvisAccessibilityService.getScreenContext(context) }
+
+        for ((idx, rec) in matchedSkill.steps.withIndex()) {
+            val stepNum = idx + 1
+            if (abortRequested) return SkillReplayResult.Aborted
+
+            val beforeSnap = latestSnap
+            val beforeHash = computeScreenHash(beforeSnap)
+            val decision = AgentDecision(
+                action = rec.action,
+                params = JSONObject(rec.params.toString()),
+                reasoning = rec.reasoning.ifBlank { "Replaying learned skill step $stepNum" }
+            )
+            val normalizedAction = decision.action.trim().lowercase()
+            val targetDesc = describeDecisionTarget(decision)
+            val preActSig = JarvisAccessibilityService.getCompactUiSignature()
+            val actOutcome = executeSingleAction(
+                context = context,
+                decision = decision,
+                beforeSnapshot = beforeSnap,
+                appLauncher = appLauncher,
+                phoneControlsManager = phoneControlsManager
+            )
+            executedCount++
+
+            if (normalizedAction == "open_app") {
+                val pApp = decision.params.optString("app_name", "").trim()
+                val pPkg = decision.params.optString("package_name", "").trim()
+                if (pApp.isNotBlank()) trackedApp = pApp
+                if (pPkg.isNotBlank()) trackedPkg = pPkg
+                waitForTargetAppTransition(context, previousPkg = beforeSnap.activePackageName, maxWaitMs = 1200L)
+            } else if (normalizedAction != "done" && normalizedAction != "wait") {
+                JarvisAccessibilityService.waitForScreenChange(
+                    previousSignature = preActSig,
+                    maxWaitMs = 700L,
+                    pollIntervalMs = settlingWindowForAction(normalizedAction).coerceIn(80L, 120L)
+                )
+            }
+
+            latestSnap = runOnMainSafe { JarvisAccessibilityService.getScreenContext(context) }
+            val afterHash = computeScreenHash(latestSnap)
+            val uiChanged = (afterHash != beforeHash) || (latestSnap.activePackageName != beforeSnap.activePackageName)
+            val stepOk = actOutcome.first || uiChanged
+
+            logs.add(
+                AgenticStepLog(
+                    stepNumber = stepNum,
+                    phase = "ACT_VERIFY",
+                    actionName = normalizedAction.uppercase(),
+                    targetDescription = targetDesc,
+                    succeeded = stepOk,
+                    summary = "${actOutcome.second} [SKILL_REPLAY]"
+                )
+            )
+            publishLogs(logs, onStepLogUpdate)
+            history.add(
+                "Step $stepNum [SKILL_REPLAY]: action=$normalizedAction, target=\"$targetDesc\", executed=${actOutcome.first}, ui_changed=$uiChanged, active_pkg=\"${latestSnap.activePackageName}\""
+            )
+
+            if (!stepOk) {
+                TaskSkillMemoryStore.recordReplayOutcome(context, matchedSkill.goalKey, succeeded = false)
+                history.clear()
+                return SkillReplayResult.Fallback(
+                    matchedSkill,
+                    "Step $stepNum ($normalizedAction -> $targetDesc) failed during replay."
+                )
+            }
+        }
+
+        val verification = verifyGroundTruthGoalCompletion(
+            goal = cleanGoal,
+            currentSnapshot = latestSnap,
+            history = history,
+            stepIndex = executedCount,
+            maxSteps = safeMaxSteps
+        )
+        if (!verification.first) {
+            TaskSkillMemoryStore.recordReplayOutcome(context, matchedSkill.goalKey, succeeded = false)
+            history.clear()
+            return SkillReplayResult.Fallback(
+                matchedSkill,
+                "Post-replay ground-truth verification failed: ${verification.second}"
+            )
+        }
+
+        TaskSkillMemoryStore.recordReplayOutcome(context, matchedSkill.goalKey, succeeded = true)
+        return SkillReplayResult.Succeeded(
+            skill = matchedSkill,
+            stepsExecuted = executedCount,
+            trackedPackage = trackedPkg,
+            trackedAppName = trackedApp
+        )
+    }
+
     /**
      * Full context-aware entry point used by [AgenticMobileEngine] and foreground/background services.
      */
@@ -592,13 +759,32 @@ object TaskExecutor {
             var finalReasoningOrSummary = ""
             var lastErrorDetail = ""
             var consecutiveNoChangeSteps = 0
+            var consecutiveParseFailures = 0
+            var usedSkillReplay = false
+            var skipMainLlmLoop = false
+            val recordedSkillSteps = mutableListOf<SkillStepRecord>()
 
             val antigravityApiService = AntigravityApiService()
-            // 0ms local sub-goal breakdown (no Step-0 blocking HTTP call!)
-            val subGoalChecklist = if (safeMaxSteps >= 4 &&
+            val needsChecklist = safeMaxSteps >= 4 &&
                 (IntentRouter.isCompoundMultiStepGoal(cleanGoal.lowercase()) || cleanGoal.split(Regex("\\s+")).size >= 6)
-            ) {
-                buildInstantLocalSubGoalChecklist(cleanGoal)
+            val subGoalChecklist = if (needsChecklist) {
+                val hasCloudRoute = testDecisionOverride == null && (
+                    resolvedApiKey.isNotBlank() ||
+                        !runCatching { AuthPreferences.getInstance(context).getAccessToken() }.getOrNull().isNullOrBlank()
+                    )
+                val llmChecklist = if (hasCloudRoute) {
+                    buildSubGoalChecklist(
+                        context = context,
+                        goal = cleanGoal,
+                        apiKey = resolvedApiKey,
+                        modelId = resolvedModelId,
+                        geminiApiService = geminiApiService,
+                        antigravityApiService = antigravityApiService
+                    )
+                } else {
+                    ""
+                }
+                llmChecklist.ifBlank { buildInstantLocalSubGoalChecklist(cleanGoal) }
             } else {
                 ""
             }
@@ -611,7 +797,59 @@ object TaskExecutor {
             val isVisualGoal = cleanGoal.lowercase().contains(
                 Regex("(video|thumbnail|image|photo|reel|icon|screen|watch|play|look|kya hai|dikha|map|buy|order|subscribe|channel)")
             )
-            val completedWithinTimeout = kotlinx.coroutines.withTimeoutOrNull(240_000L) {
+
+            // Replay verified learned skills before burning cloud LLM turns (never when testDecisionOverride is set)
+            if (testDecisionOverride == null) {
+                when (
+                    val replayRes = tryReplayMemorizedSkill(
+                        context = context,
+                        cleanGoal = cleanGoal,
+                        safeMaxSteps = safeMaxSteps,
+                        appLauncher = appLauncher,
+                        phoneControlsManager = phoneControlsManager,
+                        logs = logs,
+                        history = history,
+                        onStepLogUpdate = onStepLogUpdate
+                    )
+                ) {
+                    is SkillReplayResult.Aborted -> {
+                        val abortMsg = "Halted by user ('Jarvis Ruko')."
+                        WorkingMemoryBlackboard.failActiveTask(abortMsg)
+                        lastErrorDetail = abortMsg
+                        skipMainLlmLoop = true
+                    }
+                    is SkillReplayResult.Succeeded -> {
+                        executedActionsCount = replayRes.stepsExecuted
+                        trackedTargetPackage = replayRes.trackedPackage
+                        trackedTargetAppName = replayRes.trackedAppName
+                        goalMarkedComplete = true
+                        usedSkillReplay = true
+                        skipMainLlmLoop = true
+                        finalReasoningOrSummary =
+                            "Sir, maine apni saved Skill Memory se '$cleanGoal' (${replayRes.stepsExecuted} verified steps) replay karke poora kar diya hai."
+                    }
+                    is SkillReplayResult.Fallback -> {
+                        executedActionsCount = 0
+                        recoveryEngine.reset()
+                        logs.add(
+                            AgenticStepLog(
+                                stepNumber = 1,
+                                phase = "MEMORY",
+                                actionName = "SKILL_REPLAY_FALLBACK",
+                                targetDescription = replayRes.skill.goalSample.take(36),
+                                succeeded = false,
+                                summary = "${replayRes.reason} Switching to live Observe-Think-Act loop."
+                            )
+                        )
+                        publishLogs(logs, onStepLogUpdate)
+                    }
+                    is SkillReplayResult.NoSkill -> Unit
+                }
+            }
+
+            val completedWithinTimeout = if (skipMainLlmLoop) {
+                true
+            } else kotlinx.coroutines.withTimeoutOrNull(240_000L) {
                 for (stepIndex in 1..safeMaxSteps) {
             // Respect PAUSED state
             while (_state.value == ExecutorState.PAUSED && !abortRequested) {
@@ -690,7 +928,7 @@ object TaskExecutor {
                         val correctiveRes = requestSingleAgentDecision(
                             context = context,
                             goal = cleanGoal,
-                            compressedScreen = compressScreenHierarchy(beforeSnapshot) + "\n$antiRepeatHint",
+                            compressedScreen = compressScreenHierarchy(beforeSnapshot, goal = cleanGoal) + "\n$antiRepeatHint",
                             history = history,
                             stepIndex = stepIndex,
                             apiKey = resolvedApiKey,
@@ -750,7 +988,7 @@ object TaskExecutor {
                 if (activeReplanHint.isNotBlank()) {
                     appendLine("[ACTIVE RECOVERY REPLAN]: $activeReplanHint")
                 }
-                append(compressScreenHierarchy(beforeSnapshot))
+                append(compressScreenHierarchy(beforeSnapshot, goal = cleanGoal))
             }.trim()
 
             // =================================================================
@@ -804,9 +1042,28 @@ object TaskExecutor {
 
             val decision = decisionResult.getOrNull()
             if (decision == null) {
-                val errReason = decisionResult.exceptionOrNull()?.message
+                val decisionErr = decisionResult.exceptionOrNull()
+                val errReason = decisionErr?.message
                     ?: "Neither Gemini API nor Local Ollama returned a valid JSON decision."
                 lastErrorDetail = errReason
+                if (decisionErr is InvalidDecisionJsonException && consecutiveParseFailures < 3) {
+                    consecutiveParseFailures++
+                    logs.add(
+                        AgenticStepLog(
+                            stepNumber = stepIndex,
+                            phase = "THINK_RETRY",
+                            actionName = "JSON_PARSE_RETRY",
+                            targetDescription = "Attempt $consecutiveParseFailures/3",
+                            succeeded = false,
+                            summary = "Invalid JSON output ($errReason); injecting format reminder and retrying."
+                        )
+                    )
+                    history.add(
+                        "Step $stepIndex [FORMAT_ERROR #$consecutiveParseFailures]: Previous response was NOT valid JSON ($errReason). Output strictly ONE valid JSON object with {\"action\":\"...\",\"params\":{...},\"reasoning\":\"...\",\"is_complete\":false} and no extra prose."
+                    )
+                    publishLogs(logs, onStepLogUpdate)
+                    continue
+                }
                 logs.add(
                     AgenticStepLog(
                         stepNumber = stepIndex,
@@ -820,6 +1077,7 @@ object TaskExecutor {
                 publishLogs(logs, onStepLogUpdate)
                 break
             }
+            consecutiveParseFailures = 0
 
             val normalizedAction = decision.action.trim().lowercase()
             recoveryEngine.recordActionSignature(decision.actionSignature())
@@ -1043,6 +1301,15 @@ object TaskExecutor {
             )
             if (stepSucceeded) {
                 WorkingMemoryBlackboard.markStepCompleted(stepIndex, verifyNote)
+                if (normalizedAction !in setOf("done", "wait")) {
+                    recordedSkillSteps.add(
+                        SkillStepRecord(
+                            action = normalizedAction,
+                            params = JSONObject(decision.params.toString()),
+                            reasoning = decision.reasoning
+                        )
+                    )
+                }
             } else {
                 WorkingMemoryBlackboard.markStepFailed(stepIndex, verifyNote)
                 lastErrorDetail = actOutcome.second
@@ -1115,6 +1382,14 @@ object TaskExecutor {
 
             if (completed) {
                 WorkingMemoryBlackboard.completeActiveTask(spokenHinglish)
+                if (!usedSkillReplay && testDecisionOverride == null && recordedSkillSteps.isNotEmpty()) {
+                    TaskSkillMemoryStore.saveLearnedSkill(
+                        context = context,
+                        goal = cleanGoal,
+                        targetPackage = trackedTargetPackage,
+                        steps = recordedSkillSteps
+                    )
+                }
             } else {
                 WorkingMemoryBlackboard.failActiveTask(spokenHinglish)
             }
@@ -1149,10 +1424,14 @@ object TaskExecutor {
     }
 
     /**
-     * Formats the observed [ScreenContextSnapshot] into a ultra-compact, token-efficient representation
-     * filtering out empty non-interactive layouts to keep Gemini latency minimal.
+     * Formats the observed [ScreenContextSnapshot] into an ultra-compact, goal-prioritized representation
+     * filtering out empty non-interactive layouts and keeping highest-relevance nodes first.
      */
-    fun compressScreenHierarchy(snapshot: ScreenContextSnapshot, maxNodes: Int = 32): String {
+    fun compressScreenHierarchy(
+        snapshot: ScreenContextSnapshot,
+        maxNodes: Int = 60,
+        goal: String = ""
+    ): String {
         val sb = StringBuilder()
         sb.appendLine(
             "Package: ${snapshot.activePackageName.ifBlank { "unknown" }} | Window: ${snapshot.windowTitle.ifBlank { "none" }} | TotalNodes: ${snapshot.elements.size}"
@@ -1162,11 +1441,40 @@ object TaskExecutor {
             return sb.toString().trim()
         }
 
-        // Prioritize interactive or labelled elements; prune empty containers
-        val filtered = snapshot.elements.filter { el ->
+        val candidates = snapshot.elements.filter { el ->
             el.text.isNotBlank() || el.contentDescription.isNotBlank() || el.isEditable ||
                 (el.isClickable && el.viewIdResourceName.isNotBlank()) || el.isScrollable
-        }.take(maxNodes)
+        }
+        val goalTokens = goal.lowercase()
+            .split(Regex("[^\\p{L}\\p{N}]+"))
+            .filter { it.length >= 2 }
+            .distinct()
+
+        val filtered = if (candidates.size <= maxNodes || goalTokens.isEmpty()) {
+            candidates.take(maxNodes)
+        } else {
+            candidates.map { el ->
+                val shortId = el.viewIdResourceName.substringAfterLast('/')
+                val combined = "${el.text} ${el.contentDescription} $shortId".lowercase()
+                val words = combined.split(Regex("[^\\p{L}\\p{N}]+")).toSet()
+                var score = 0
+                for (tok in goalTokens) {
+                    if (tok in words) {
+                        score += 8
+                    } else if (combined.contains(tok)) {
+                        score += 3
+                    }
+                }
+                if (el.isEditable) score += 4
+                if (el.isScrollable) score += 2
+                if (el.isClickable) score += 1
+                el to score
+            }
+                .sortedWith(compareByDescending<Pair<ScreenElementSnapshot, Int>> { it.second }.thenBy { it.first.index })
+                .take(maxNodes)
+                .map { it.first }
+                .sortedBy { it.index }
+        }
 
         for (el in filtered) {
             val label = el.text.ifBlank { el.contentDescription }.replace("\n", " ").trim()
@@ -1567,7 +1875,7 @@ object TaskExecutor {
         val prompt = "Goal: $goal\nOutput numbered sub-goals only."
         val authPrefs = runCatching { AuthPreferences.getInstance(context) }.getOrNull()
         val agyToken = authPrefs?.getAccessToken().orEmpty()
-        val res = withTimeoutOrNull(8_000L) {
+        val res = withTimeoutOrNull(3_000L) {
             if (agyToken.isNotBlank() && modelId.startsWith("agy:", ignoreCase = true)) {
                 antigravityApiService.generateSingleStepDecision(
                     token = agyToken,
@@ -1606,7 +1914,15 @@ object TaskExecutor {
             val rawOverride = hook(goal, compressedScreen, history, stepIndex)
             if (!rawOverride.isNullOrBlank()) {
                 val parsed = parseAgentDecisionJson(rawOverride)
-                if (parsed != null) return Result.success(parsed)
+                return if (parsed != null) {
+                    Result.success(parsed)
+                } else {
+                    Result.failure(
+                        InvalidDecisionJsonException(
+                            "Test agent output was not valid JSON: '${rawOverride.take(60)}'"
+                        )
+                    )
+                }
             }
         }
 
@@ -1618,13 +1934,14 @@ object TaskExecutor {
         )
 
         var lastErrorMsg = ""
+        var sawMalformedJsonOutput = false
         val primaryModel = modelId.trim().ifBlank { SupportedGeminiModels.DEFAULT_ROUTER_MODEL }
 
         val cactusSys = """
             You are Agentra Fast On-Device Android Screen Operator.
             Dismiss unexpected popups/ads via press_back or clicking Skip/Cancel.
             Respond strictly with ONE valid JSON object:
-            {"action":"click_text|click_xy|type_text|scroll|press_enter|press_back|open_app|wait|done","params":{"text":"","target":"","x":540,"y":960,"direction":"down","app_name":"","spoken_summary":""},"reasoning":"short","is_complete":false}
+            {"action":"click_text|click_xy|type_text|scroll|swipe|press_enter|press_back|press_home|open_app|wait|done","params":{"text":"","target":"","x":540,"y":960,"startX":540,"startY":1600,"endX":540,"endY":600,"direction":"down","app_name":"","spoken_summary":""},"reasoning":"short","is_complete":false}
         """.trimIndent()
         val cactusUserPrompt = buildString {
             appendLine("GOAL: $goal")
@@ -1658,6 +1975,7 @@ object TaskExecutor {
                     Log.i(TAG, "🌵 Cactus Fast Screen Control ($tierTag) decided '${parsed.action}' in ${pair.second}ms")
                     return Result.success(parsed)
                 }
+                if (pair.first.isNotBlank()) sawMalformedJsonOutput = true
             }
         }
 
@@ -1680,6 +1998,7 @@ object TaskExecutor {
                 if (parsed != null) {
                     return Result.success(parsed)
                 } else {
+                    if (rawText.isNotBlank()) sawMalformedJsonOutput = true
                     Log.w(TAG, "Primary Gemini response could not be parsed as JSON, retrying once with gemini-3.5-flash-lite...")
                     val retryRes = withTimeoutOrNull(8_000L) {
                         geminiApiService.generateAgentDecision(
@@ -1692,10 +2011,12 @@ object TaskExecutor {
                             subGoalChecklist = subGoalChecklist
                         )
                     }
-                    val retryParsed = retryRes?.getOrNull()?.let { parseAgentDecisionJson(it) }
+                    val retryRaw = retryRes?.getOrNull()
+                    val retryParsed = retryRaw?.let { parseAgentDecisionJson(it) }
                     if (retryParsed != null) {
                         return Result.success(retryParsed)
                     }
+                    if (!retryRaw.isNullOrBlank()) sawMalformedJsonOutput = true
                     lastErrorMsg = "Gemini response was not valid agent decision JSON."
                 }
             } else {
@@ -1713,7 +2034,7 @@ object TaskExecutor {
         if (agyToken.isNotBlank() && (apiKey.isBlank() || wantsAntigravity)) {
             val agySys = """
                 You are JARVIS Autonomous Android Screen Operator. Output strictly ONE valid JSON object:
-                {"action":"click_text|click_xy|type_text|scroll|press_enter|press_back|open_app|wait|done","params":{"text":"","target":"","x":540,"y":960,"direction":"down","app_name":"","spoken_summary":""},"reasoning":"short","is_complete":false}
+                {"action":"click_text|click_xy|type_text|scroll|swipe|press_enter|press_back|press_home|open_app|wait|done","params":{"text":"","target":"","x":540,"y":960,"startX":540,"startY":1600,"endX":540,"endY":600,"direction":"down","app_name":"","spoken_summary":""},"reasoning":"short","is_complete":false}
             """.trimIndent()
             val agyUserPrompt = buildString {
                 appendLine("GOAL: $goal")
@@ -1741,6 +2062,7 @@ object TaskExecutor {
                 if (parsed != null) {
                     return Result.success(parsed)
                 }
+                sawMalformedJsonOutput = true
             } else if (agyRes != null && agyRes.isFailure) {
                 lastErrorMsg = agyRes.exceptionOrNull()?.message.orEmpty()
             }
@@ -1759,6 +2081,7 @@ object TaskExecutor {
             if (offlineCactus != null) {
                 val parsed = parseAgentDecisionJson(offlineCactus.first)
                 if (parsed != null) return Result.success(parsed)
+                if (offlineCactus.first.isNotBlank()) sawMalformedJsonOutput = true
             }
         }
 
@@ -1768,7 +2091,7 @@ object TaskExecutor {
             You are the JARVIS Autonomous Android Screen Operator (Human Friend Co-Pilot).
             If an unintended popup (such as Voice Search microphone or ad dialog) opens, immediately dismiss it via press_back or clicking Cancel rather than clicking random UI elements.
             Return strictly ONE JSON object matching this schema:
-            {"action": "<click_text|click_xy|type_text|scroll|press_enter|press_back|open_app|wait|done>", "params": {"text": "", "target": "", "x": 0, "y": 0, "direction": "down", "app_name": "", "spoken_summary": ""}, "reasoning": "...", "is_complete": false}
+            {"action": "<click_text|click_xy|type_text|scroll|swipe|press_enter|press_back|press_home|open_app|wait|done>", "params": {"text": "", "target": "", "x": 0, "y": 0, "startX": 0, "startY": 0, "endX": 0, "endY": 0, "direction": "down", "app_name": "", "spoken_summary": ""}, "reasoning": "...", "is_complete": false}
         """.trimIndent()
         val ollamaUserPrompt = """
             USER GOAL: $goal
@@ -1784,18 +2107,23 @@ object TaskExecutor {
             userPrompt = ollamaUserPrompt
         )
         if (ollamaRes.isSuccess) {
-            val parsed = parseAgentDecisionJson(ollamaRes.getOrThrow())
+            val ollamaRaw = ollamaRes.getOrThrow()
+            val parsed = parseAgentDecisionJson(ollamaRaw)
             if (parsed != null) {
                 return Result.success(parsed)
             }
+            if (ollamaRaw.isNotBlank()) sawMalformedJsonOutput = true
         }
 
+        val finalFailureMsg = lastErrorMsg.ifBlank {
+            if (sawMalformedJsonOutput) {
+                "Agent model returned malformed non-JSON output."
+            } else {
+                "Unable to reach Gemini API or Local Ollama daemon for autonomous decision."
+            }
+        }
         return Result.failure(
-            Exception(
-                lastErrorMsg.ifBlank {
-                    "Unable to reach Gemini API or Local Ollama daemon for autonomous decision."
-                }
-            )
+            if (sawMalformedJsonOutput) InvalidDecisionJsonException(finalFailureMsg) else Exception(finalFailureMsg)
         )
     }
 
@@ -1861,7 +2189,7 @@ object TaskExecutor {
                 ?: JSONObject()
 
             // Support flat top-level parameter fields
-            for (key in listOf("text", "target", "view_id", "index", "x", "y", "direction", "app_name", "package_name", "search_query", "spoken_summary", "query", "hint", "normalized_1000", "coordinate_space", "is_normalized_1000")) {
+            for (key in listOf("text", "target", "view_id", "index", "x", "y", "startX", "startY", "endX", "endY", "start_x", "start_y", "end_x", "end_y", "durationMs", "duration_ms", "direction", "app_name", "package_name", "search_query", "spoken_summary", "query", "hint", "normalized_1000", "coordinate_space", "is_normalized_1000")) {
                 if (targetJson.has(key) && !paramsObj.has(key)) {
                     paramsObj.put(key, targetJson.get(key))
                 }
@@ -1881,9 +2209,18 @@ object TaskExecutor {
                 "type_text" -> "type_text"
                 "open", "launch", "start", "start_app", "launch_app", "open_application" -> "open_app"
                 "open_app" -> "open_app"
-                "scroll", "scroll_down", "swipe_up", "swipe_down", "scroll_up" -> "scroll"
+                "scroll", "scroll_down", "scroll_up" -> "scroll"
+                "swipe_up", "swipe_down" -> {
+                    if (paramsObj.has("startX") || paramsObj.has("start_x")) "swipe" else "scroll"
+                }
+                "swipe", "drag", "swipe_left", "swipe_right", "swipe_coordinates" -> {
+                    if (rawAction == "swipe_left" && !paramsObj.has("direction")) paramsObj.put("direction", "left")
+                    if (rawAction == "swipe_right" && !paramsObj.has("direction")) paramsObj.put("direction", "right")
+                    "swipe"
+                }
                 "enter", "submit", "press_enter", "send" -> "press_enter"
                 "back", "return", "go_back", "press_back" -> "press_back"
+                "home", "press_home", "go_home", "navigate_home" -> "press_home"
                 "wait", "sleep", "pause" -> "wait"
                 "done", "complete", "finish", "finished", "success", "stop" -> "done"
                 else -> rawAction
@@ -1915,9 +2252,18 @@ object TaskExecutor {
                 if (into.isNotBlank()) "\"$txt\" -> $into" else "\"$txt\""
             }
             "scroll" -> p.optString("direction", "down").trim()
+            "swipe" -> {
+                val sx = p.optInt("startX", p.optInt("start_x", -1))
+                val sy = p.optInt("startY", p.optInt("start_y", -1))
+                val ex = p.optInt("endX", p.optInt("end_x", -1))
+                val ey = p.optInt("endY", p.optInt("end_y", -1))
+                if (sx >= 0 || sy >= 0 || ex >= 0 || ey >= 0) "($sx,$sy)->($ex,$ey)"
+                else p.optString("direction", "up").trim()
+            }
             "open_app" -> p.optString("app_name", p.optString("package_name", "App")).trim()
             "press_enter" -> "Enter / Submit"
             "press_back" -> "Android Back"
+            "press_home" -> "Android Home"
             "wait" -> "${p.optLong("duration_ms", 1500L)}ms"
             "done" -> p.optString("spoken_summary", "Goal Complete").take(40)
             else -> decision.action
@@ -2144,6 +2490,30 @@ object TaskExecutor {
                 scrollRes.executed to scrollRes.message
             }
 
+            "swipe" -> {
+                val startX = p.optInt("startX", p.optInt("start_x", -1))
+                val startY = p.optInt("startY", p.optInt("start_y", -1))
+                val endX = p.optInt("endX", p.optInt("end_x", -1))
+                val endY = p.optInt("endY", p.optInt("end_y", -1))
+                val durationMs = p.optLong("durationMs", p.optLong("duration_ms", 320L))
+                val swipeRes = if (startX >= 0 && startY >= 0 && endX >= 0 && endY >= 0) {
+                    JarvisAccessibilityService.swipeCoordinates(
+                        context = context,
+                        startX = startX,
+                        startY = startY,
+                        endX = endX,
+                        endY = endY,
+                        durationMs = durationMs
+                    )
+                } else {
+                    val direction = p.optString("direction", "up").trim().ifBlank { "up" }
+                    runOnMainSafe {
+                        JarvisAccessibilityService.swipeScreen(context, direction)
+                    }
+                }
+                swipeRes.executed to swipeRes.message
+            }
+
             "press_enter" -> {
                 val submitRes = runOnMainSafe {
                     JarvisAccessibilityService.submitInput(context)
@@ -2156,6 +2526,13 @@ object TaskExecutor {
                     JarvisAccessibilityService.navigateBack(context)
                 }
                 backRes.executed to backRes.message
+            }
+
+            "press_home" -> {
+                val homeRes = runOnMainSafe {
+                    JarvisAccessibilityService.navigateHome(context)
+                }
+                homeRes.executed to homeRes.message
             }
 
             "open_app" -> {
@@ -2229,5 +2606,280 @@ object TaskExecutor {
         val copy = logs.toList()
         _stepLogs.value = copy
         onStepLogUpdate(copy)
+    }
+}
+
+data class SkillStepRecord(
+    val action: String,
+    val params: JSONObject = JSONObject(),
+    val reasoning: String = ""
+)
+
+data class StoredTaskSkill(
+    val goalKey: String,
+    val goalSample: String,
+    val targetPackage: String = "",
+    val steps: List<SkillStepRecord>,
+    val successCount: Int = 1,
+    val failureCount: Int = 0,
+    val lastUsedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Persistent goal-to-action-sequence skill cache inspired by `AbuZar-Ansarii/Jarvis` `SkillMemoryService`.
+ * Learns verified multi-step action sequences and replays them directly on repeat requests,
+ * pruning stale skills automatically if replay verification fails.
+ */
+object TaskSkillMemoryStore {
+    private const val PREFS_NAME = "jarvis_task_skill_memory_v1"
+    private const val KEY_SKILLS_JSON = "skills_json"
+    private const val MAX_SKILLS = 40
+    private const val MIN_JACCARD_SIMILARITY = 0.78
+
+    private val STOP_WORDS = setOf(
+        "the", "a", "an", "to", "in", "on", "at", "for", "of", "and", "or", "with",
+        "ko", "ka", "ki", "ke", "se", "par", "pe", "mein", "me", "aur", "kar", "karo", "kardo",
+        "please", "jarvis", "agentra", "mere", "liye", "do"
+    )
+
+    @Synchronized
+    fun findMatchingSkill(context: Context, goal: String): StoredTaskSkill? {
+        val normKey = normalizeGoalKey(goal)
+        if (normKey.isBlank()) return null
+        val skills = loadAll(context)
+        if (skills.isEmpty()) return null
+
+        skills.firstOrNull { it.goalKey == normKey }?.let { return it }
+
+        val queryTokens = tokenizeMeaningfulWords(goal)
+        if (queryTokens.size < 3) return null
+        val queryEntities = extractEntityTokens(goal)
+
+        var bestSkill: StoredTaskSkill? = null
+        var bestScore = 0.0
+        for (skill in skills) {
+            val skillEntities = extractEntityTokens(skill.goalSample)
+            if (queryEntities != skillEntities) continue
+            val skillTokens = tokenizeMeaningfulWords(skill.goalSample)
+            if (skillTokens.size < 3) continue
+            val intersection = queryTokens.intersect(skillTokens).size
+            val union = queryTokens.union(skillTokens).size
+            if (union == 0) continue
+            val jaccard = intersection.toDouble() / union.toDouble()
+            if (jaccard >= MIN_JACCARD_SIMILARITY && jaccard > bestScore) {
+                bestScore = jaccard
+                bestSkill = skill
+            }
+        }
+        return bestSkill
+    }
+
+    @Synchronized
+    fun saveLearnedSkill(
+        context: Context,
+        goal: String,
+        targetPackage: String,
+        steps: List<SkillStepRecord>
+    ) {
+        val cleanGoal = goal.trim()
+        val normKey = normalizeGoalKey(cleanGoal)
+        val executableSteps = steps.filter { it.action !in setOf("done", "wait") }
+        if (normKey.isBlank() || executableSteps.isEmpty()) return
+
+        val all = loadAll(context)
+        val existingIdx = all.indexOfFirst { it.goalKey == normKey }
+        val now = System.currentTimeMillis()
+        val updated = if (existingIdx >= 0) {
+            val prev = all[existingIdx]
+            prev.copy(
+                goalSample = cleanGoal,
+                targetPackage = targetPackage.ifBlank { prev.targetPackage },
+                steps = executableSteps,
+                successCount = prev.successCount + 1,
+                failureCount = 0,
+                lastUsedAtMs = now
+            )
+        } else {
+            StoredTaskSkill(
+                goalKey = normKey,
+                goalSample = cleanGoal,
+                targetPackage = targetPackage.trim(),
+                steps = executableSteps,
+                successCount = 1,
+                failureCount = 0,
+                lastUsedAtMs = now
+            )
+        }
+        if (existingIdx >= 0) {
+            all[existingIdx] = updated
+        } else {
+            all.add(updated)
+        }
+        saveAll(context, all)
+
+        runCatching {
+            HermesConsciousnessVault.distillAndSaveMacroSkill(
+                context = context.applicationContext,
+                skillName = cleanGoal.take(40),
+                triggerPhrase = cleanGoal,
+                targetAppPackage = targetPackage,
+                steps = executableSteps.map { step ->
+                    val argHint = step.params.optString("text", step.params.optString("app_name", step.params.optString("direction", ""))).trim()
+                    if (argHint.isNotBlank()) "${step.action}:$argHint" else step.action
+                }
+            )
+        }
+    }
+
+    @Synchronized
+    fun recordReplayOutcome(context: Context, goalKey: String, succeeded: Boolean) {
+        val all = loadAll(context)
+        val idx = all.indexOfFirst { it.goalKey == goalKey }
+        if (idx < 0) return
+        val current = all[idx]
+        if (succeeded) {
+            all[idx] = current.copy(
+                successCount = current.successCount + 1,
+                lastUsedAtMs = System.currentTimeMillis()
+            )
+        } else {
+            val nextFailures = current.failureCount + 1
+            if (nextFailures >= 2 || current.successCount <= 1) {
+                all.removeAt(idx)
+            } else {
+                all[idx] = current.copy(
+                    failureCount = nextFailures,
+                    lastUsedAtMs = System.currentTimeMillis()
+                )
+            }
+        }
+        saveAll(context, all)
+    }
+
+    @Synchronized
+    fun getLearnedSkillCount(context: Context): Int = loadAll(context).size
+
+    @Synchronized
+    fun clearLearnedSkills(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_SKILLS_JSON)
+            .apply()
+    }
+
+    private fun normalizeGoalKey(goal: String): String =
+        goal.lowercase()
+            .replace(Regex("[^\\p{L}\\p{N}\\s]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+    private fun tokenizeMeaningfulWords(goal: String): Set<String> =
+        normalizeGoalKey(goal)
+            .split(" ")
+            .filter { it.length >= 2 && it !in STOP_WORDS }
+            .toSet()
+
+    private fun extractEntityTokens(goal: String): Set<String> {
+        val entities = mutableSetOf<String>()
+        Regex("\\b\\d+\\b").findAll(goal).forEach { entities.add(it.value) }
+        Regex("\"([^\"]+)\"|'([^']+)'").findAll(goal).forEach { m ->
+            val raw = (m.groupValues[1].ifBlank { m.groupValues[2] }).trim().lowercase()
+            if (raw.isNotBlank()) entities.add(raw)
+        }
+        val words = goal.trim().split(Regex("\\s+"))
+        words.drop(1).forEach { word ->
+            val cleaned = word.replace(Regex("[^\\p{L}\\p{N}]"), "")
+            if (cleaned.length >= 2 && cleaned[0].isUpperCase()) {
+                entities.add(cleaned.lowercase())
+            }
+        }
+        return entities
+    }
+
+    private fun loadAll(context: Context): MutableList<StoredTaskSkill> {
+        val raw = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SKILLS_JSON, null)
+            ?: return mutableListOf()
+        val list = mutableListOf<StoredTaskSkill>()
+        runCatching {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val goalKey = obj.optString("goalKey", "").trim()
+                val goalSample = obj.optString("goalSample", "").trim()
+                val stepsArr = obj.optJSONArray("steps") ?: continue
+                val steps = mutableListOf<SkillStepRecord>()
+                for (j in 0 until stepsArr.length()) {
+                    val sObj = stepsArr.optJSONObject(j) ?: continue
+                    val act = sObj.optString("action", "").trim()
+                    if (act.isNotBlank()) {
+                        val params = sObj.optJSONObject("params") ?: JSONObject()
+                        steps.add(
+                            SkillStepRecord(
+                                action = act,
+                                params = params,
+                                reasoning = sObj.optString("reasoning", "")
+                            )
+                        )
+                    }
+                }
+                if (goalKey.isNotBlank() && steps.isNotEmpty()) {
+                    list.add(
+                        StoredTaskSkill(
+                            goalKey = goalKey,
+                            goalSample = goalSample.ifBlank { goalKey },
+                            targetPackage = obj.optString("targetPackage", ""),
+                            steps = steps,
+                            successCount = obj.optInt("successCount", 1).coerceAtLeast(1),
+                            failureCount = obj.optInt("failureCount", 0).coerceAtLeast(0),
+                            lastUsedAtMs = obj.optLong("lastUsedAtMs", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+        }
+        return list
+    }
+
+    private fun saveAll(context: Context, list: MutableList<StoredTaskSkill>) {
+        val trimmed = if (list.size > MAX_SKILLS) {
+            list.sortedWith(
+                compareByDescending<StoredTaskSkill> { it.successCount - (it.failureCount * 2) }
+                    .thenByDescending { it.lastUsedAtMs }
+            ).take(MAX_SKILLS)
+        } else {
+            list
+        }
+        val arr = JSONArray()
+        for (skill in trimmed) {
+            val stepsArr = JSONArray()
+            for (step in skill.steps) {
+                stepsArr.put(
+                    JSONObject().apply {
+                        put("action", step.action)
+                        put("params", step.params)
+                        put("reasoning", step.reasoning)
+                    }
+                )
+            }
+            arr.put(
+                JSONObject().apply {
+                    put("goalKey", skill.goalKey)
+                    put("goalSample", skill.goalSample)
+                    put("targetPackage", skill.targetPackage)
+                    put("steps", stepsArr)
+                    put("successCount", skill.successCount)
+                    put("failureCount", skill.failureCount)
+                    put("lastUsedAtMs", skill.lastUsedAtMs)
+                }
+            )
+        }
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SKILLS_JSON, arr.toString())
+            .apply()
     }
 }

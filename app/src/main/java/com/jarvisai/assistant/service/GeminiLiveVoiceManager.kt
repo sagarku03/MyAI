@@ -45,6 +45,7 @@ import com.jarvisai.assistant.model.VoiceGender
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -249,6 +250,8 @@ class GeminiLiveVoiceManager(
 
     @Volatile
     private var pendingScreenShareData: Intent? = null
+
+    private val pendingBackgroundEvents = ConcurrentLinkedQueue<String>()
 
     fun wasToolCalledForCurrentTurn(): Boolean = toolCalledInCurrentUserTurn.get()
 
@@ -518,6 +521,7 @@ class GeminiLiveVoiceManager(
         activeSessionResumptionHandle = ""
         userInitiatedStop.set(false)
         wsSetupCompleted.set(false)
+        pendingBackgroundEvents.clear()
         isModelCurrentlyResponding.set(false)
         isAudioPlaybackActive.set(false)
         lastPlaybackFinishedTimestampMs.set(0L)
@@ -1459,6 +1463,7 @@ class GeminiLiveVoiceManager(
                     pendingScreenShareData = null
                     startScreenSharing(queuedCode, queuedData)
                 }
+                flushPendingBackgroundEvents(webSocket)
                 return
             }
 
@@ -2005,7 +2010,7 @@ class GeminiLiveVoiceManager(
                         scope.launch(Dispatchers.IO) {
                             try {
                                 val finalOutcome = deferred.await()
-                                if (sessionGeneration.get() == activeGen && _isSessionActive.value && wsSetupCompleted.get()) {
+                                if (backgroundOperatorJob === deferred && _isSessionActive.value && !userInitiatedStop.get()) {
                                     val statusWord = if (finalOutcome.executed) "COMPLETED" else "FINISHED_WITH_ISSUE"
                                     val stepsSummary = finalOutcome.responseJson.optJSONArray("step_logs")?.let { arr ->
                                         (0 until arr.length()).mapNotNull { idx ->
@@ -2023,7 +2028,7 @@ class GeminiLiveVoiceManager(
                             } catch (_: kotlinx.coroutines.CancellationException) {
                                 // Stopped by user / session end
                             } catch (e: Exception) {
-                                if (sessionGeneration.get() == activeGen && _isSessionActive.value) {
+                                if (backgroundOperatorJob === deferred && _isSessionActive.value && !userInitiatedStop.get()) {
                                     injectBackgroundAgentEventToLive("[BACKGROUND SCREEN OPERATOR ERROR for '$goalLabel']: ${e.localizedMessage ?: "Failed"}")
                                 }
                             }
@@ -3045,9 +3050,50 @@ class GeminiLiveVoiceManager(
         }
     }
 
-    private fun injectBackgroundAgentEventToLive(eventText: String): Boolean {
-        val ws = webSocket ?: return false
-        if (!_isSessionActive.value || !wsSetupCompleted.get()) return false
+    internal fun notifyExternalFallbackResult(command: String, summary: String, executed: Boolean): Boolean {
+        val statusWord = if (executed) "EXECUTED_BY_LOCAL_AGENT" else "LOCAL_AGENT_FAILED"
+        val cleanSummary = summary.trim().ifBlank { if (executed) "Action executed." else "Action failed." }
+        return injectBackgroundAgentEventToLive(
+            "[$statusWord for '$command']: GROUND_TRUTH='$cleanSummary'. Keep your spoken response aligned with this ground-truth outcome and do NOT re-execute the same tool."
+        )
+    }
+
+    internal fun injectBackgroundAgentEventToLive(eventText: String): Boolean {
+        val cleanText = eventText.trim()
+        if (cleanText.isBlank() || !_isSessionActive.value) return false
+        val ws = webSocket
+        if (ws == null || !wsSetupCompleted.get()) {
+            enqueuePendingBackgroundEvent(cleanText)
+            Log.d(TAG, "Queued background agent event for WebSocket setup/reconnect: ${cleanText.take(80)}")
+            return true
+        }
+        val sent = sendBackgroundEventFrame(ws, cleanText)
+        if (!sent) {
+            enqueuePendingBackgroundEvent(cleanText)
+        }
+        return sent
+    }
+
+    private fun enqueuePendingBackgroundEvent(eventText: String) {
+        while (pendingBackgroundEvents.size >= 8) {
+            pendingBackgroundEvents.poll()
+        }
+        pendingBackgroundEvents.offer(eventText)
+    }
+
+    internal fun flushPendingBackgroundEvents(ws: WebSocket?) {
+        val socket = ws ?: return
+        if (!_isSessionActive.value || !wsSetupCompleted.get()) return
+        while (pendingBackgroundEvents.isNotEmpty()) {
+            val buffered = pendingBackgroundEvents.poll() ?: break
+            if (!sendBackgroundEventFrame(socket, buffered)) {
+                pendingBackgroundEvents.offer(buffered)
+                break
+            }
+        }
+    }
+
+    private fun sendBackgroundEventFrame(ws: WebSocket, eventText: String): Boolean {
         val msg = JSONObject().apply {
             put(
                 "clientContent",
@@ -3067,6 +3113,16 @@ class GeminiLiveVoiceManager(
         }
         return ws.send(msg.toString())
     }
+
+    internal fun setSessionActiveForTest(active: Boolean) {
+        _isSessionActive.value = active
+        if (!active) {
+            wsSetupCompleted.set(false)
+            pendingBackgroundEvents.clear()
+        }
+    }
+
+    internal fun getPendingBackgroundEventsCount(): Int = pendingBackgroundEvents.size
 
     internal fun injectLiveScreenHierarchyUpdate(
         snap: ScreenContextSnapshot,
@@ -3424,6 +3480,7 @@ class GeminiLiveVoiceManager(
         accessibilityObserverJob = null
         backgroundOperatorJob?.cancel()
         backgroundOperatorJob = null
+        pendingBackgroundEvents.clear()
 
         isUserCurrentlySpeaking = false
         clearBargeInSuppressionLatch()
