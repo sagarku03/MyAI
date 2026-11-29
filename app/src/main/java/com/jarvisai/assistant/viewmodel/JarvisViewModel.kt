@@ -2076,7 +2076,8 @@ class JarvisViewModel(
                 )
             )
             val turnWorkspacePath = com.jarvisai.assistant.ide.ActiveCodeEditorRegistry.currentProjectPath
-                .ifBlank { com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(appContext).absolutePath }
+                ?.ifBlank { null }
+                ?: com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(appContext).absolutePath
             if (com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.mayCheckpoint(turnWorkspacePath)) {
                 val activeAgentKind = if (settings.llmProvider == com.jarvisai.assistant.model.LLMProvider.ANTIGRAVITY) {
                     com.jarvisai.assistant.agent.AgentKind.AGY

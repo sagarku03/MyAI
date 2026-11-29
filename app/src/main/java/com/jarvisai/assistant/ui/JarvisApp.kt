@@ -2345,9 +2345,8 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                                                 val msgCheckpoint = checkpointsByKey["room-${message.id}"]
                                                                 if (msgCheckpoint != null) {
                                                                     Spacer(modifier = Modifier.height(6.dp))
-                                                                    val cpWorkspace = trackedProjectPath.ifBlank {
-                                                                        com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context).absolutePath
-                                                                    }
+                                                                    val cpWorkspace = trackedProjectPath?.ifBlank { null }
+                                                                        ?: com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context).absolutePath
                                                                     Surface(
                                                                         shape = RoundedCornerShape(8.dp),
                                                                         color = Color(0xFF0F172A),
@@ -3359,9 +3358,8 @@ fun JarvisApp(viewModel: JarvisViewModel) {
             }
 
             LaunchedEffect(currentSessionId, currentMessages.size, trackedProjectPath, checkpointChanges) {
-                val wp = trackedProjectPath.ifBlank {
-                    com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context).absolutePath
-                }
+                val wp = trackedProjectPath?.ifBlank { null }
+                    ?: com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context).absolutePath
                 val userIds = currentMessages.filter { it.role.equals("user", ignoreCase = true) }.map { it.id }
                 viewModel.refreshCheckpointsForSession(wp, userIds)
             }

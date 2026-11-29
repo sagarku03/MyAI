@@ -33,7 +33,7 @@ object HomeShortcuts {
                 val shortcuts = actions.take(max).map { item ->
                     ShortcutInfoCompat.Builder(app, "act_${item.action.id}")
                         .setShortLabel(item.label)
-                        .setLongLabel(item.summary)
+                        .setLongLabel(item.action.summary)
                         .setIcon(IconCompat.createWithResource(app, HomeIcons.drawableFor(item.iconKey)))
                         .setIntent(HomeLaunchers.actionIntent(app, item))
                         .build()
@@ -52,7 +52,7 @@ object HomeShortcuts {
         if (!isPinSupported(context)) return false
         val shortcut = ShortcutInfoCompat.Builder(context, "pin_act_${item.storageKey().hashCode()}")
             .setShortLabel(item.label)
-            .setLongLabel(item.summary)
+            .setLongLabel(item.action.summary)
             .setIcon(IconCompat.createWithResource(context, HomeIcons.drawableFor(item.iconKey)))
             .setIntent(HomeLaunchers.actionIntent(context, item))
             .build()

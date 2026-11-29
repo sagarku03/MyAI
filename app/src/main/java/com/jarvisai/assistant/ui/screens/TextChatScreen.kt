@@ -64,6 +64,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -165,9 +166,8 @@ fun TextChatScreen(
     }
 
     LaunchedEffect(currentSessionId, messages.size, checkpointWorkspacePath) {
-        val wp = checkpointWorkspacePath.ifBlank {
-            com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context).absolutePath
-        }
+        val wp = checkpointWorkspacePath?.ifBlank { null }
+            ?: com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context).absolutePath
         val keys = messages.filter { it.role == "user" }.map { "room-${it.id}" }
         if (keys.isNotEmpty()) {
             com.jarvisai.assistant.data.checkpoint.ProjectCheckpoints.lookup(wp, keys)
@@ -569,9 +569,8 @@ fun TextChatScreen(
                     onRetry = if (msg.isError) onRetryFailed else null,
                     onRestoreCheckpoint = msgCheckpoint?.let { cp ->
                         {
-                            val wp = checkpointWorkspacePath.ifBlank {
-                                com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context).absolutePath
-                            }
+                            val wp = checkpointWorkspacePath?.ifBlank { null }
+                                ?: com.jarvisai.assistant.terminal.LocalEnvironmentManager.getHomeDir(context).absolutePath
                             restoreCheckpointTarget = wp to cp
                         }
                     },

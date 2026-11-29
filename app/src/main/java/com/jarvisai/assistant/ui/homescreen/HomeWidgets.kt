@@ -54,9 +54,9 @@ object HomeWidgets {
         val app = context.applicationContext
         scope.launch {
             val mgr = GlanceAppWidgetManager(app)
-            runCatching { mgr.setWidgetPreviews<ActionsWidgetReceiver>() }
-            runCatching { mgr.setWidgetPreviews<ChatsWidgetReceiver>() }
-            runCatching { mgr.setWidgetPreviews<ScriptsWidgetReceiver>() }
+            runCatching { mgr.setWidgetPreviews(ActionsWidgetReceiver::class) }
+            runCatching { mgr.setWidgetPreviews(ChatsWidgetReceiver::class) }
+            runCatching { mgr.setWidgetPreviews(ScriptsWidgetReceiver::class) }
         }
     }
 }

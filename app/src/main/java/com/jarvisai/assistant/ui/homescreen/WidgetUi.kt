@@ -98,7 +98,7 @@ internal object WidgetUi {
     }
 
     @Composable
-    fun TintedIcon(@DrawableRes resId: Int, tint: ColorProvider = accentBlue, size: Dp = 18.dp, desc: String? = null) {
+    fun TintedIcon(@DrawableRes resId: Int, tint: androidx.glance.unit.ColorProvider = accentBlue, size: Dp = 18.dp, desc: String? = null) {
         Image(
             provider = ImageProvider(resId),
             contentDescription = desc,

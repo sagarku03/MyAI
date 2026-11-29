@@ -174,7 +174,7 @@ object HomeScripts {
                 }
                 val res = ChrootSetup.asUser(app, install, "chmod +x '${sq(script.path)}' 2>/dev/null; '${sq(script.path)}'")
                 val output = (res.out + res.err).takeLast(4).joinToString("\n").ifBlank {
-                    if (res.ok) "${script.name} finished" else "${script.name} failed (exit ${res.code})"
+                    if (res.ok) "${script.name} finished" else "${script.name} failed (exit ${res.exitCode})"
                 }
                 toast(app, output)
                 onResult?.invoke(res.ok, output)
@@ -189,10 +189,13 @@ object HomeScripts {
                 )
                 toast(app, "Started ${script.name}")
                 val res = LocalTerminalBridge.instance.executeCommand(cmd, workingDir = workDir.absolutePath)
+                val ok = res.exitCode == 0
                 val snippet = RunManager.runs.value.firstOrNull { it.id == runId }?.outputLines?.takeLast(4)?.joinToString("\n")
                     ?.ifBlank { null }
-                    ?: res.output.trim().lines().takeLast(3).joinToString("\n").ifBlank { "${script.name} finished" }
-                onResult?.invoke(res.isSuccess, snippet)
+                    ?: res.output.trim().lines().takeLast(3).joinToString("\n").ifBlank {
+                        if (ok) "${script.name} finished" else "${script.name} failed (exit ${res.exitCode})"
+                    }
+                onResult?.invoke(ok, snippet)
             }
         }
     }
