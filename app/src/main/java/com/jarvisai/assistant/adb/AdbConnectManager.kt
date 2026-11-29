@@ -482,7 +482,8 @@ object AdbConnectManager {
             return
         }
         shell("adb start-server >/dev/null 2>&1; true", 20)
-        updateState { it.copy(devices = listDevices()) }
+        val devs = listDevices()
+        updateState { it.copy(devices = devs) }
     }
 
     private suspend fun listDevices(): List<Device> =
@@ -553,7 +554,8 @@ object AdbConnectManager {
     fun disconnectAll() = scope.launch {
         if (!::appContext.isInitialized) return@launch
         adb("disconnect", 10)
-        updateState { it.copy(devices = listDevices()) }
+        val devs = listDevices()
+        updateState { it.copy(devices = devs) }
         report("Disconnected")
     }
 
@@ -582,7 +584,8 @@ object AdbConnectManager {
                 !out.contains("cannot", ignoreCase = true)
             if (ok) report("Connected to $host:$target")
             else if (!quiet) report(out.ifBlank { "adb connect failed" }, true)
-            updateState { it.copy(devices = listDevices()) }
+            val devs = listDevices()
+            updateState { it.copy(devices = devs) }
             return ok
         } finally {
             updateState { it.copy(busy = null) }
@@ -592,7 +595,8 @@ object AdbConnectManager {
     fun disconnect(serial: String) = scope.launch {
         if (!::appContext.isInitialized) return@launch
         adb("disconnect $serial", 10)
-        updateState { it.copy(devices = listDevices()) }
+        val devs = listDevices()
+        updateState { it.copy(devices = devs) }
         report("Disconnected $serial")
     }
 

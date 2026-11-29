@@ -394,7 +394,7 @@ object RenderBundle {
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
             intercept(request, allowNetwork)
 
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebViewRequest): Boolean = !navigate
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = !navigate
 
         // the renderer died (crash, or killed for memory): drop this view instead of letting the app crash
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {

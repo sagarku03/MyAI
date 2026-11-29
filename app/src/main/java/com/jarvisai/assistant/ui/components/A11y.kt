@@ -10,9 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -44,13 +42,10 @@ fun Modifier.toggleRowSemantics(
 /** Hides the inner Switch/Checkbox inside a row using [toggleRowSemantics] from redundant TalkBack focus. */
 fun Modifier.mergedIntoRow(): Modifier = clearAndSetSemantics { }
 
-@OptIn(ExperimentalComposeUiApi::class)
 fun Modifier.hiddenWhileOffscreen(visible: Boolean): Modifier =
     this
         .focusProperties {
-            onEnter = {
-                if (!visible && requestedFocusDirection != FocusDirection.Enter) cancelFocusChange()
-            }
+            canFocus = visible
         }
         .focusGroup()
         .then(if (visible) Modifier else Modifier.clearAndSetSemantics { })

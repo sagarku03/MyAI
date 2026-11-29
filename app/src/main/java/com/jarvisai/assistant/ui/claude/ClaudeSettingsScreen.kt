@@ -313,9 +313,9 @@ fun ClaudeSettingsScreen() {
                             }
                             HorizontalDivider(color = AgySettingsColors.TextPrimary.copy(alpha = 0.08f))
                             Row(
-                                Modifier.toggleRowSemantics(settingsState.autoApproveBashInSession) { checked ->
+                                Modifier.toggleRowSemantics(settingsState.autoApproveBashInSession, { checked ->
                                     scope.launch { ClaudeConfigManager.updatePreferences(context, autoApproveBashInSession = checked) }
-                                },
+                                }),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(Modifier.weight(1f)) {
