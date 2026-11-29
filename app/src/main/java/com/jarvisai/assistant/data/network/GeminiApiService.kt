@@ -888,6 +888,7 @@ class GeminiApiService {
             - CRITICAL POPUP & MENU DIRECTIVE: When a 3-dots ('More options'), popup menu, or dropdown dialog is OPEN on screen, DO NOT SCROLL! Scrolling dismisses popup menus on Android. Directly select and click the target menu item (e.g. "Settings").
             - To tap a visible element by its text or contentDescription, choose "click_text" with "params": {"text": "<exact label>"}.
             - To search or input text, choose "type_text" with "params": {"text": "<query>"}.
+            - NEVER type a YouTube/site query into the Chrome/Browser URL omnibox if m.youtube.com is open, and for play song/video goals NEVER return "done" while on a search box/keyboard or Google image results — tap an actual playable song/video thumbnail first.
             - Use "swipe" with "startX"/"startY"/"endX"/"endY" (or "direction") for carousel swipes/sliders/custom gestures, and "press_home" when you need to return to Android Home screen.
         """.trimIndent()
 

@@ -187,6 +187,9 @@ class GeminiLiveVoiceManager(
     private var autoAccessibilityScreenJob: Job? = null
     private var accessibilityObserverJob: Job? = null
     private var backgroundOperatorJob: Job? = null
+    @Volatile
+    private var backgroundOperatorGoal: String = ""
+    private val backgroundOperatorStartedAtMs = AtomicLong(0L)
 
     @Volatile
     internal var enableNonBlockingOperatorDispatch: Boolean = true
@@ -517,6 +520,7 @@ class GeminiLiveVoiceManager(
 
         logEvent("MIC_PERMISSION_GRANTED", "Android RECORD_AUDIO permission verified", showInHud = false)
 
+        val isBrandNewSession = !_isSessionActive.value
         val currentGen = sessionGeneration.incrementAndGet()
         activeSessionResumptionHandle = ""
         userInitiatedStop.set(false)
@@ -535,6 +539,15 @@ class GeminiLiveVoiceManager(
         toolExecutor.resetTurnStepCounter()
         synchronized(pendingUserTranscriptBuffer) {
             pendingUserTranscriptBuffer.clear()
+        }
+        synchronized(activeTurnAssistantText) {
+            activeTurnAssistantText.clear()
+        }
+        if (isBrandNewSession) {
+            _transcripts.value = emptyList()
+            lastProcessedUserTurnText = ""
+            activeTurnUserCommand = ""
+            lastChatHistorySeed = emptyList()
         }
 
         cleanupActiveResources(keepScreenShare = _isScreenSharing.value)
@@ -1225,11 +1238,11 @@ class GeminiLiveVoiceManager(
             append("=== LIVE AGENT ANDROID & ANTIGRAVITY TOOLS (STRICT TOOL-FIRST POLICY) ===\n")
             append("- MANDATORY SILENT-FIRST EXECUTION RULE: Whenever the user asks to open an app, search/play YouTube, perform a multi-step phone task, toggle hardware, inspect screen, run git/terminal commands, or write code — DO NOT speak filler phrases like 'Le bhai abhi kar deta hoon', 'Tension mat le', or 'Main khol raha hoon' FIRST! Emit the JSON `toolCall` IMMEDIATELY as your very first action before speaking. Speak a brief natural confirmation ONLY AFTER receiving `toolResponse`!\n")
             append("- STRICTLY FORBIDDEN TO FAKE OR DELAY ACTION: NEVER say 'Main kar raha hoon', 'Ho raha hai', 'Main khol raha hoon', or 'Kya aap allow karte hain?' without emitting a real JSON `toolCall`.\n")
-            append("- ZERO-HALLUCINATION RULE: Never invent UI results, never claim Accessibility is OFF unless `accessibility_service_active` is false in a fresh `toolResponse`, and NEVER claim you clicked 'Subscribe' or turned ON 'Bell Notifications' unless `[BACKGROUND SCREEN OPERATOR]` explicitly reports that those exact steps were executed. If a channel was ALREADY subscribed, say honestly that it was already subscribed and bell notifications were not modified.\n")
+            append("- ZERO-HALLUCINATION RULE: Never invent UI results, never claim Accessibility is OFF unless `accessibility_service_active` is false in a fresh `toolResponse`, and NEVER claim you clicked 'Subscribe', turned ON 'Bell Notifications', or played a song/video unless `[BACKGROUND SCREEN OPERATOR COMPLETED]` or a completed tool result (`completed=true`) explicitly reports it. When a tool returns `status='STARTED'` or `completed=false`, the action HAS NOT FINISHED YET — only say a brief 1-line progress note (e.g. 'Main YouTube khol kar try kar raha hoon, ek second') and wait for `[BACKGROUND SCREEN OPERATOR COMPLETED]` before claiming it played or succeeded.\n")
             append("- Device, Direct Interactive UI & Autonomous Screen Tools:\n")
             append("  1. Interactive Step-by-Step Control: `read_screen_elements(filter)`, `tap_element(id)`, `tap_text(text)`, `tap_coordinates(x, y, space='image')`, `type_text(text, target, submit, realistic)`, `scroll_screen(direction, distance)`, `wait_for_screen_text(text, mode)`, `go_back()` -> Use directly when inspecting/tapping step-by-step, handling WebViews/games/opaque screens (`space='image'`), or recovering accurately. After `tap_coordinates`, check the post-tap Red-Ring image to confirm your tap landed accurately!\n")
             append("  2. `find_tool(query)` & `run_tool(name, args)` -> Discover and run extra tools (alarm/timer, OTP autofill, browser, calls, volume, media, notifications, Termux, macros, cyber security scan, chronos focus guardian, clawbot telegram, ollama local llm, prometheus tool synthesis, form fill, learning mode, live translator/screen bridge, ghost pilot gesture, swarm parallel, mcp server) on demand.\n")
-            append("  3. `execute_screen_operator_goal(goal)` -> NON-BLOCKING background autonomous multi-step UI automation ONLY (YouTube search/subscribe, WhatsApp/Settings/Amazon flows). Returns IMMEDIATELY while running in background so you can keep talking naturally until completion arrives! NEVER call this for coding, HTML creation, or git clone!\n")
+            append("  3. `execute_screen_operator_goal(goal)` -> NON-BLOCKING background autonomous multi-step UI automation ONLY (YouTube search/play/subscribe, WhatsApp/Settings/Amazon flows). Returns `status='STARTED', completed=false` IMMEDIATELY while running in background — DO NOT claim 'play kar diya' or 'done' until the final `[BACKGROUND SCREEN OPERATOR]` completion update arrives! NEVER call this for coding, HTML creation, or git clone!\n")
             append("  4. `launch_application(app_name, search_query)` -> Launches an installed Android app directly.\n")
             append("  5. `control_device_hardware(setting, state)` -> Controls `bluetooth`, `wifi`, `hotspot`, `mobile_data`, `flashlight`, `volume`, or `brightness`.\n")
             append("  6. `inspect_live_screen(focus_area)` -> Reads visible elements & active window title from the current screen.\n")
@@ -1796,7 +1809,18 @@ class GeminiLiveVoiceManager(
                 "पेज बना", "कोड लिख", "कोडिंग", "वेबसाइट"
             ).any { lowerUser.contains(it) || lowerAssistant.contains(it) }
 
-        val hasVerbalActionPromise = hasGitHubOrTerminalRequest || hasCodingRequest || listOf(
+        val hasFalsePlaybackClaim = run {
+            val musicActive = runCatching {
+                (appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.isMusicActive == true
+            }.getOrDefault(false)
+            !musicActive && listOf(
+                "play kar diya", "play ho raha", "gaana play", "song play kar",
+                "chala diya", "baja diya", "verify kar liya", "verify bhi kar liya",
+                "is now playing", "playing in the background"
+            ).any { lowerAssistant.contains(it) }
+        }
+
+        val hasVerbalActionPromise = hasGitHubOrTerminalRequest || hasCodingRequest || hasFalsePlaybackClaim || listOf(
             "kar raha hoon", "kar rahi hoon", "khol raha hoon", "khol rahi hoon",
             "click kar raha", "click kar rahi", "subscribe kar raha", "subscribe kar rahi",
             "verify kar li", "verify kar liya", "koshish karta hoon", "koshish karti hoon",
@@ -1990,69 +2014,99 @@ class GeminiLiveVoiceManager(
                     webSocket != null &&
                     !args.optBoolean("blocking", false)
                 ) {
-                    // Truly non-blocking async dispatch: give fast instant goals up to 450ms to finish inline,
-                    // otherwise return STARTED immediately so Gemini Live stays conversational and unblocked!
-                    val activeGen = sessionGeneration.get()
-                    backgroundOperatorJob?.cancel()
-                    val deferred = scope.async(Dispatchers.IO) {
-                        toolExecutor.executeToolCall(
-                            functionName = name,
-                            callId = callId,
-                            args = args
-                        )
-                    }
-                    backgroundOperatorJob = deferred
-                    val quickOutcome = withTimeoutOrNull(450L) { deferred.await() }
-                    if (quickOutcome != null) {
-                        quickOutcome
-                    } else {
-                        val goalLabel = incomingGoal.ifBlank { args.optString("app_name", "screen task") }
-                        scope.launch(Dispatchers.IO) {
-                            try {
-                                val finalOutcome = deferred.await()
-                                if (backgroundOperatorJob === deferred && _isSessionActive.value && !userInitiatedStop.get()) {
-                                    val statusWord = if (finalOutcome.executed) "COMPLETED" else "FINISHED_WITH_ISSUE"
-                                    val stepsSummary = finalOutcome.responseJson.optJSONArray("step_logs")?.let { arr ->
-                                        (0 until arr.length()).mapNotNull { idx ->
-                                            val s = arr.optJSONObject(idx)
-                                            val act = s?.optString("action", "")
-                                            val tgt = s?.optString("target", "")
-                                            if (act.isNullOrBlank() || act == "OBSERVE_SCREEN") null else "$act($tgt)"
-                                        }.joinToString(" -> ")
-                                    }.orEmpty()
-                                    val msgNote = "[BACKGROUND SCREEN OPERATOR $statusWord for '$goalLabel']: GROUND_TRUTH='${finalOutcome.spokenHinglishSummary}'. EXECUTED_STEPS='${stepsSummary.ifBlank { "OBSERVE_ONLY" }}'. STRICT TRUTHFULNESS RULE: Tell the user ONLY what GROUND_TRUTH says. NEVER claim you turned on bell notification or tapped Subscribe if it was already subscribed or that step is not in EXECUTED_STEPS."
-                                    injectBackgroundAgentEventToLive(msgNote)
-                                    appendTranscript("SYSTEM", "${if (finalOutcome.executed) "✓" else "⚠"} [BACKGROUND OPERATOR]: ${finalOutcome.spokenHinglishSummary}")
-                                    onToolExecutedListener?.invoke(finalOutcome)
-                                }
-                            } catch (_: kotlinx.coroutines.CancellationException) {
-                                // Stopped by user / session end
-                            } catch (e: Exception) {
-                                if (backgroundOperatorJob === deferred && _isSessionActive.value && !userInitiatedStop.get()) {
-                                    injectBackgroundAgentEventToLive("[BACKGROUND SCREEN OPERATOR ERROR for '$goalLabel']: ${e.localizedMessage ?: "Failed"}")
-                                }
-                            }
-                        }
+                    val goalLabel = incomingGoal.ifBlank { args.optString("app_name", "screen task") }
+                    val elapsedSinceBg = System.currentTimeMillis() - backgroundOperatorStartedAtMs.get()
+                    val isSameBgGoalRunning = backgroundOperatorJob?.isActive == true &&
+                        goalLabel.isNotBlank() &&
+                        backgroundOperatorGoal.equals(goalLabel, ignoreCase = true) &&
+                        elapsedSinceBg in 0L..12_000L
+
+                    if (isSameBgGoalRunning) {
                         ToolExecutionOutcome(
                             callId = callId,
                             toolName = name,
-                            executed = true,
-                            status = "STARTED",
-                            message = "Background screen operator started for '$goalLabel'. Stay live and conversational with the user until the final update arrives.",
-                            spokenHinglishSummary = "Screen operator '$goalLabel' par kaam shuru kar chuka hai.",
+                            executed = false,
+                            status = "ALREADY_IN_PROGRESS",
+                            message = "STILL RUNNING (NOT COMPLETED YET): '$goalLabel' is currently executing on screen. Tell the user briefly it is still running and wait for [BACKGROUND SCREEN OPERATOR COMPLETED].",
+                            spokenHinglishSummary = "Task '$goalLabel' abhi screen par chal raha hai.",
                             responseJson = JSONObject().apply {
-                                put("status", "STARTED")
+                                put("status", "ALREADY_IN_PROGRESS")
                                 put("started", true)
-                                put("async_background", true)
+                                put("completed", false)
+                                put("executed", false)
+                                put("still_running", true)
                                 put("goal", goalLabel)
-                                put("message", "Started autonomous background execution for '$goalLabel'. Keep talking naturally; final verified result will arrive shortly.")
                             }
                         )
+                    } else {
+                        // Truly non-blocking async dispatch: give fast goals up to 650ms to finish inline,
+                        // otherwise return PENDING STARTED so Gemini Live stays honest until completion arrives.
+                        backgroundOperatorJob?.cancel()
+                        backgroundOperatorGoal = goalLabel
+                        backgroundOperatorStartedAtMs.set(System.currentTimeMillis())
+                        val deferred = scope.async(Dispatchers.IO) {
+                            toolExecutor.executeToolCall(
+                                functionName = name,
+                                callId = callId,
+                                args = args
+                            )
+                        }
+                        backgroundOperatorJob = deferred
+                        val quickOutcome = withTimeoutOrNull(650L) { deferred.await() }
+                        if (quickOutcome != null) {
+                            quickOutcome
+                        } else {
+                            scope.launch(Dispatchers.IO) {
+                                try {
+                                    val finalOutcome = deferred.await()
+                                    if (backgroundOperatorJob === deferred && _isSessionActive.value && !userInitiatedStop.get()) {
+                                        val statusWord = if (finalOutcome.executed) "COMPLETED" else "FINISHED_WITH_ISSUE"
+                                        val stepsSummary = finalOutcome.responseJson.optJSONArray("step_logs")?.let { arr ->
+                                            (0 until arr.length()).mapNotNull { idx ->
+                                                val s = arr.optJSONObject(idx)
+                                                val act = s?.optString("action", "")
+                                                val tgt = s?.optString("target", "")
+                                                if (act.isNullOrBlank() || act == "OBSERVE_SCREEN") null else "$act($tgt)"
+                                            }.joinToString(" -> ")
+                                        }.orEmpty()
+                                        val msgNote = "[BACKGROUND SCREEN OPERATOR $statusWord for '$goalLabel']: GROUND_TRUTH='${finalOutcome.spokenHinglishSummary}'. EXECUTED_STEPS='${stepsSummary.ifBlank { "OBSERVE_ONLY" }}'. STRICT TRUTHFULNESS RULE: Tell the user ONLY what GROUND_TRUTH says. NEVER claim playback, subscribe, or bell notification succeeded unless confirmed in GROUND_TRUTH."
+                                        injectBackgroundAgentEventToLive(msgNote)
+                                        appendTranscript("SYSTEM", "${if (finalOutcome.executed) "✓" else "⚠"} [BACKGROUND OPERATOR]: ${finalOutcome.spokenHinglishSummary}")
+                                        onToolExecutedListener?.invoke(finalOutcome)
+                                    }
+                                } catch (_: kotlinx.coroutines.CancellationException) {
+                                    // Stopped by user / session end
+                                } catch (e: Exception) {
+                                    if (backgroundOperatorJob === deferred && _isSessionActive.value && !userInitiatedStop.get()) {
+                                        injectBackgroundAgentEventToLive("[BACKGROUND SCREEN OPERATOR ERROR for '$goalLabel']: ${e.localizedMessage ?: "Failed"}")
+                                    }
+                                }
+                            }
+                            ToolExecutionOutcome(
+                                callId = callId,
+                                toolName = name,
+                                executed = false,
+                                status = "STARTED",
+                                message = "PENDING (NOT COMPLETED YET): Background screen operator just started '$goalLabel'. Nothing is finished or playing yet. STRICT RULE: Say ONLY 'Main shuru kar raha hoon, ek second' and wait for [BACKGROUND SCREEN OPERATOR COMPLETED]. Never say 'play kar diya' or 'ho gaya' yet.",
+                                spokenHinglishSummary = "Screen operator '$goalLabel' par kaam shuru kar chuka hai.",
+                                responseJson = JSONObject().apply {
+                                    put("status", "STARTED")
+                                    put("started", true)
+                                    put("completed", false)
+                                    put("executed", false)
+                                    put("still_running", true)
+                                    put("async_background", true)
+                                    put("goal", goalLabel)
+                                    put("message", "PENDING (NOT DONE YET): Autonomous execution started for '$goalLabel'. Wait for [BACKGROUND SCREEN OPERATOR COMPLETED] before claiming success or playback.")
+                                }
+                            )
+                        }
                     }
                 } else {
                     if (name == ToolRegistry.TOOL_STOP_OR_UNDO_ACTION || name == ToolRegistry.TOOL_VOICE_UNDO_OR_STOP) {
                         backgroundOperatorJob?.cancel()
                         backgroundOperatorJob = null
+                        backgroundOperatorGoal = ""
                     }
                     toolExecutor.executeToolCall(
                         functionName = name,
@@ -2077,9 +2131,15 @@ class GeminiLiveVoiceManager(
                 }
                 outcomes.add(outcome)
 
-                val statusIcon = if (outcome.executed) "✓" else "⚠"
+                val statusIcon = when {
+                    outcome.status == "STARTED" || outcome.status == "ALREADY_IN_PROGRESS" -> "⏳"
+                    outcome.executed -> "✓"
+                    else -> "⚠"
+                }
                 appendTranscript("SYSTEM", "$statusIcon [AGENT ACTION: $name] ${outcome.spokenHinglishSummary}")
-                onToolExecutedListener?.invoke(outcome)
+                if (outcome.status != "STARTED" && outcome.status != "ALREADY_IN_PROGRESS") {
+                    onToolExecutedListener?.invoke(outcome)
+                }
             }
         } finally {
             lastToolCallReceivedTimestampMs.set(System.currentTimeMillis())

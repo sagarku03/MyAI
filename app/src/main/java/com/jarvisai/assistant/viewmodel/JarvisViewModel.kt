@@ -3297,6 +3297,10 @@ class JarvisViewModel(
             val settings = preferencesRepository.userSettingsFlow.first()
             val currentMood = proactiveCompanionEngine.syncMoodWithPersona(settings.personalityMode)
             val syncedSessionId = syncAllUnarchivedLiveTranscriptsToSession(_currentSessionId.value)
+            if (!liveVoiceManager.isSessionActive.value) {
+                liveVoiceManager.clearTranscripts()
+                _archivedLiveTranscriptIds.value = emptySet()
+            }
             val recentRoomHistory = syncedSessionId?.let { sid ->
                 repository.getMessagesForSessionOnce(sid)
                     .filter { !it.isError && it.content.isNotBlank() }

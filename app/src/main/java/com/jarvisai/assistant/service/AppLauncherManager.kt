@@ -28,7 +28,14 @@ class AppLauncherManager(
             "flipkart" to listOf("com.flipkart.android"),
             "amazon" to listOf("in.amazon.mShop.android.shopping", "com.amazon.mShop.android.shopping"),
             "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
-            "youtube" to listOf("com.google.android.youtube"),
+            "youtube" to listOf(
+                "com.google.android.youtube",
+                "com.google.android.apps.youtube.mango",
+                "app.revanced.android.youtube",
+                "app.rvx.android.youtube",
+                "com.vanced.android.youtube",
+                "com.google.android.apps.youtube.music"
+            ),
             "instagram" to listOf("com.instagram.android"),
             "spotify" to listOf("com.spotify.music"),
             "chrome" to listOf("com.android.chrome"),
@@ -156,16 +163,21 @@ class AppLauncherManager(
         val cleanApp = appName.trim()
         val resolvedPkg = packageName.trim().ifBlank {
             findAppByName(cleanApp)?.packageName
-                ?: POPULAR_APP_PACKAGES[cleanApp.lowercase()]?.firstOrNull()
-                ?: ""
+                ?: if (cleanApp.equals("youtube", ignoreCase = true) || cleanApp.equals("yt", ignoreCase = true)) {
+                    ""
+                } else {
+                    POPULAR_APP_PACKAGES[cleanApp.lowercase()]?.firstOrNull().orEmpty()
+                }
         }
         val lowerApp = cleanApp.lowercase()
 
+        val isYouTubeApp = lowerApp.contains("youtube") || resolvedPkg.contains("youtube", ignoreCase = true)
+        val youtubeSearchUrl = "https://www.youtube.com/results?search_query=${android.net.Uri.encode(cleanQuery)}"
         val deepLinkIntent = when {
-            lowerApp.contains("youtube") || resolvedPkg == "com.google.android.youtube" -> {
+            isYouTubeApp -> {
                 android.content.Intent(
                     android.content.Intent.ACTION_VIEW,
-                    android.net.Uri.parse("https://www.youtube.com/results?search_query=${android.net.Uri.encode(cleanQuery)}")
+                    android.net.Uri.parse(youtubeSearchUrl)
                 ).apply {
                     if (resolvedPkg.isNotBlank()) setPackage(resolvedPkg)
                     addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -224,10 +236,33 @@ class AppLauncherManager(
                     executed = true,
                     appName = cleanApp.ifBlank { resolvedPkg },
                     packageName = resolvedPkg,
-                    isPwaOrWeb = lowerApp.contains("chrome") || lowerApp.contains("browser"),
-                    message = "Deep-linked directly to '$cleanQuery' inside ${cleanApp.ifBlank { resolvedPkg }}.",
+                    isPwaOrWeb = lowerApp.contains("chrome") || lowerApp.contains("browser") || resolvedPkg.isBlank(),
+                    message = "Deep-linked directly to '$cleanQuery' inside ${cleanApp.ifBlank { resolvedPkg.ifBlank { "Browser" } }}.",
                     spokenHinglishSummary = "Maine $cleanApp mein '$cleanQuery' search directly khol diya hai."
                 )
+            }
+            // If native YouTube package couldn't handle the search intent, fall back directly to YouTube web search URL
+            if (isYouTubeApp && allowBrowserFallback) {
+                val webStarted = runCatching {
+                    val webSearchIntent = android.content.Intent(
+                        android.content.Intent.ACTION_VIEW,
+                        android.net.Uri.parse(youtubeSearchUrl)
+                    ).apply {
+                        addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(webSearchIntent)
+                    true
+                }.getOrDefault(false)
+                if (webStarted) {
+                    return AppLaunchOutcome(
+                        executed = true,
+                        appName = "YouTube",
+                        packageName = "browser",
+                        isPwaOrWeb = true,
+                        message = "Opened YouTube web search directly for '$cleanQuery'.",
+                        spokenHinglishSummary = "Maine browser mein YouTube par '$cleanQuery' search khol diya hai."
+                    )
+                }
             }
         }
 

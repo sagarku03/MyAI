@@ -314,6 +314,7 @@ class PhoneControlsManager(private val context: Context) {
         if (allowBrowserFallback && appName.isNotBlank()) {
             val webUrl = when {
                 cleanPkg.startsWith("http://") || cleanPkg.startsWith("https://") -> cleanPkg
+                appName.equals("youtube", ignoreCase = true) || appName.equals("yt", ignoreCase = true) -> "https://m.youtube.com"
                 appName.equals("twitter", ignoreCase = true) || appName.equals("x", ignoreCase = true) -> "https://twitter.com"
                 appName.equals("chatgpt", ignoreCase = true) -> "https://chatgpt.com"
                 appName.equals("flipkart", ignoreCase = true) -> "https://www.flipkart.com"

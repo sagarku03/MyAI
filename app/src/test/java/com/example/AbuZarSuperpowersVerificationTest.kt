@@ -940,4 +940,148 @@ class AbuZarSuperpowersVerificationTest {
             com.jarvisai.assistant.service.JarvisAccessibilityService.testOverrideEnabledState = null
         }
     }
+
+    @Test
+    fun `test 18 YouTube search extraction browser fallback omnibox guard playback verification and fresh Live session`() = runBlocking {
+        com.jarvisai.assistant.service.JarvisAccessibilityService.testOverrideEnabledState = true
+        try {
+            // 1. Search extraction must NEVER emit 'any trending browser' or 'trending browser verify playback'
+            assertEquals(
+                "trending songs",
+                com.jarvisai.assistant.service.TaskExecutor.extractCompactSearchQuery(
+                    "Play any trending song on YouTube in browser",
+                    "youtube"
+                )
+            )
+            assertEquals(
+                "trending songs",
+                com.jarvisai.assistant.service.TaskExecutor.extractCompactSearchQuery(
+                    "Play a trending song on YouTube in browser and verify playback",
+                    "youtube"
+                )
+            )
+            assertEquals(
+                "trending songs",
+                com.jarvisai.assistant.service.TaskExecutor.extractCompactSearchQuery(
+                    "Mere liye YouTube par ek song play kar do",
+                    "youtube"
+                )
+            )
+            assertEquals(
+                "Arijit Singh",
+                com.jarvisai.assistant.service.TaskExecutor.extractCompactSearchQuery(
+                    "YouTube par Arijit Singh search karo aur pehla video play karo",
+                    "youtube"
+                )
+            )
+
+            // 2. AppLauncherManager.launchAppWithSearch opens YouTube search URL in browser when native package is absent
+            val launcher = com.jarvisai.assistant.service.AppLauncherManager(context, phoneControlsManager)
+            val webSearchOutcome = launcher.launchAppWithSearch(
+                appName = "YouTube",
+                searchQuery = "trending songs",
+                allowBrowserFallback = true
+            )
+            assertTrue(webSearchOutcome.executed)
+            assertTrue(webSearchOutcome.isPwaOrWeb)
+            val launchedIntent = org.robolectric.Shadows.shadowOf(context as android.app.Application).nextStartedActivity
+            assertNotNull(launchedIntent)
+            assertTrue(launchedIntent.dataString?.contains("youtube.com/results?search_query=trending") == true)
+
+            // 3. verifyGroundTruthGoalCompletion rejects premature 'done' on play-song goals when nothing is playing
+            com.jarvisai.assistant.service.TaskExecutor.testDecisionOverride = null
+            val googleSearchSnapshot = com.jarvisai.assistant.service.ScreenContextSnapshot(
+                activePackageName = "com.android.chrome",
+                windowTitle = "any trending browser - Google Search",
+                serviceEnabled = true,
+                elements = listOf(
+                    com.jarvisai.assistant.service.ScreenElementSnapshot(
+                        index = 0,
+                        text = "WEB BROWSERS",
+                        contentDescription = "",
+                        viewIdResourceName = "",
+                        className = "android.widget.TextView",
+                        packageName = "com.android.chrome",
+                        isClickable = true,
+                        isEditable = false,
+                        isScrollable = false,
+                        isFocusable = true,
+                        boundsInScreen = "[40,400][680,800]"
+                    )
+                )
+            )
+            val verifyMedia = com.jarvisai.assistant.service.TaskExecutor.verifyGroundTruthGoalCompletion(
+                goal = "Play any trending song on YouTube in browser",
+                currentSnapshot = googleSearchSnapshot,
+                history = listOf("Step 1: open_app(YouTube)"),
+                stepIndex = 2,
+                maxSteps = 12,
+                context = context
+            )
+            assertFalse("Must reject premature DONE on non-player browser search screen", verifyMedia.first)
+
+            // 4. type_text must NOT clobber Chrome/Browser URL omnibox when no in-page search EditText exists
+            val browserOmniboxNode = android.view.accessibility.AccessibilityNodeInfo.obtain().apply {
+                packageName = "com.android.chrome"
+                className = "android.widget.EditText"
+                viewIdResourceName = "com.android.chrome:id/url_bar"
+                text = "https://m.youtube.com"
+                isEditable = true
+                isVisibleToUser = true
+            }
+            com.jarvisai.assistant.service.JarvisAccessibilityService.testOverrideRootNodeProvider = { browserOmniboxNode }
+            com.jarvisai.assistant.service.TaskExecutor.testDecisionOverride = { _, _, _, stepIndex ->
+                if (stepIndex >= 2) {
+                    """{"action":"done","params":{"spoken_summary":"Stopped safely."},"is_complete":true}"""
+                } else {
+                    """{"action":"type_text","params":{"text":"trending songs"},"reasoning":"Type query","is_complete":false}"""
+                }
+            }
+            val guardedRun = com.jarvisai.assistant.service.TaskExecutor.executeTask(
+                context = context,
+                goal = "Type query inside page",
+                maxSteps = 4
+            )
+            assertTrue(guardedRun.completed)
+            assertTrue(
+                "type_text on omnibox-only screen must refuse typing query into browser URL bar",
+                guardedRun.stepLogs.any { it.phase == "ACT_VERIFY" && !it.succeeded && it.summary.contains("omnibox", ignoreCase = true) }
+            )
+            com.jarvisai.assistant.service.TaskExecutor.testDecisionOverride = null
+
+            // 5. GeminiLiveVoiceManager clears old ended-session transcripts on brand-new startLiveSession
+            val liveManager = com.jarvisai.assistant.service.GeminiLiveVoiceManager(
+                context = context,
+                geminiApiService = com.jarvisai.assistant.data.network.GeminiApiService(),
+                toolExecutor = liveExecutor
+            )
+            liveManager.appendTranscript("USER", "Flipkart par 50,000 laptop")
+            assertTrue(liveManager.transcripts.value.isNotEmpty())
+            liveManager.clearTranscripts()
+            assertTrue(liveManager.transcripts.value.isEmpty())
+
+            // 6. Verify LiveAgentToolExecutor.buildToolResponseWebSocketMessage uses WHEN_IDLE for pending STARTED outcomes
+            val startedOutcome = com.jarvisai.assistant.service.ToolExecutionOutcome(
+                callId = "bg_call_1",
+                toolName = ToolRegistry.TOOL_EXECUTE_SCREEN_OPERATOR_GOAL,
+                executed = false,
+                status = "STARTED",
+                message = "PENDING",
+                spokenHinglishSummary = "Starting",
+                responseJson = JSONObject().put("status", "STARTED").put("completed", false).put("executed", false)
+            )
+            val wsMsg = com.jarvisai.assistant.service.LiveAgentToolExecutor.buildToolResponseWebSocketMessage(
+                outcomes = listOf(startedOutcome),
+                includeScheduling = true
+            )
+            val fnResp = wsMsg.getJSONObject("toolResponse").getJSONArray("functionResponses").getJSONObject(0)
+            assertEquals("WHEN_IDLE", fnResp.getString("scheduling"))
+            assertFalse(fnResp.getJSONObject("response").getBoolean("completed"))
+            assertFalse(fnResp.getJSONObject("response").getBoolean("executed"))
+        } finally {
+            com.jarvisai.assistant.service.TaskExecutor.testDecisionOverride = null
+            com.jarvisai.assistant.service.JarvisAccessibilityService.testOverrideRootNodeProvider = null
+            com.jarvisai.assistant.service.JarvisAccessibilityService.testOverrideEnabledState = null
+        }
+    }
 }

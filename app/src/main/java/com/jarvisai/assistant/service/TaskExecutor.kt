@@ -638,7 +638,8 @@ object TaskExecutor {
             currentSnapshot = latestSnap,
             history = history,
             stepIndex = executedCount,
-            maxSteps = safeMaxSteps
+            maxSteps = safeMaxSteps,
+            context = context
         )
         if (!verification.first) {
             TaskSkillMemoryStore.recordReplayOutcome(context, matchedSkill.goalKey, succeeded = false)
@@ -1103,7 +1104,8 @@ object TaskExecutor {
                     currentSnapshot = beforeSnapshot,
                     history = history,
                     stepIndex = stepIndex,
-                    maxSteps = safeMaxSteps
+                    maxSteps = safeMaxSteps,
+                    context = context
                 )
                 if (!verificationCheck.first) {
                     val rejectionNote = verificationCheck.second
@@ -1568,17 +1570,57 @@ object TaskExecutor {
         )
     }
 
+    private fun isDeviceAudioPlaying(ctx: Context?): Boolean {
+        if (ctx == null) return false
+        return runCatching {
+            val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            am?.isMusicActive == true
+        }.getOrDefault(false)
+    }
+
     internal fun verifyGroundTruthGoalCompletion(
         goal: String,
         currentSnapshot: ScreenContextSnapshot,
         history: List<String>,
         stepIndex: Int,
-        maxSteps: Int
+        maxSteps: Int,
+        context: Context? = appContext
     ): Pair<Boolean, String> {
-        if (testDecisionOverride != null || stepIndex >= maxSteps) {
+        if (testDecisionOverride != null) {
             return true to "Verified"
         }
         val lowerGoal = goal.lowercase()
+        val isPlayCommand = Regex("\\b(play|chalao|bajao|sunao)\\b", RegexOption.IGNORE_CASE).containsMatchIn(lowerGoal) ||
+            lowerGoal.contains("प्ले")
+        val isMediaTarget = Regex("\\b(song|songs|music|gaana|gana|track|video|youtube|spotify|yt)\\b", RegexOption.IGNORE_CASE).containsMatchIn(lowerGoal) ||
+            lowerGoal.contains("सॉन्ग") || lowerGoal.contains("गाना") || lowerGoal.contains("वीडियो")
+        val requiresMediaPlayback = isPlayCommand && isMediaTarget && !lowerGoal.contains("subscribe")
+
+        if (stepIndex >= maxSteps && !requiresMediaPlayback) {
+            return true to "Verified"
+        }
+
+        if (requiresMediaPlayback) {
+            val isAudioPlaying = isDeviceAudioPlaying(context)
+            val isGoogleWebSearchPage = currentSnapshot.elements.any { el ->
+                val txt = "${el.text} ${el.contentDescription}".lowercase()
+                txt.contains("web browsers") ||
+                    txt.contains("google ai pro") ||
+                    (txt.contains("any trending browser") || txt.contains("trending browser verify"))
+            }
+            val hasPlayerControlsUi = currentSnapshot.elements.any { el ->
+                val combined = "${el.text} ${el.contentDescription} ${el.viewIdResourceName}".lowercase()
+                combined.contains("pause video") ||
+                    combined.contains("watch_player") ||
+                    combined.contains("player_view") ||
+                    combined.contains("miniplayer") ||
+                    combined.contains("like this video") ||
+                    combined.contains("dislike this video")
+            }
+            if (isGoogleWebSearchPage || (!isAudioPlaying && !hasPlayerControlsUi)) {
+                return false to "Audio/video playback is NOT verified active yet (isMusicActive=$isAudioPlaying, no active YouTube/media player UI). Do NOT mark done while on browser search results, omnibox, or keyboard — open youtube.com/app search results and tap a playable song/video thumbnail first."
+            }
+        }
         val requiresWhatsAppDelivery = lowerGoal.contains("whatsapp") ||
             (lowerGoal.contains("link") && (lowerGoal.contains("bhej") || lowerGoal.contains("send") || lowerGoal.contains("share")))
 
@@ -1800,12 +1842,19 @@ object TaskExecutor {
         return null
     }
 
-    private fun extractCompactSearchQuery(goal: String, appKeyword: String): String {
+    internal fun extractCompactSearchQuery(goal: String, appKeyword: String): String {
+        val lowerGoal = goal.lowercase()
+        val wantsSongOrMusic = Regex("\\b(song|songs|gaana|gana|music|track|mp3|audio)\\b", RegexOption.IGNORE_CASE)
+            .containsMatchIn(lowerGoal) ||
+            lowerGoal.contains("सॉन्ग") || lowerGoal.contains("गाना") || lowerGoal.contains("संगीत")
+        val wantsVideo = Regex("\\b(video|videos|shorts)\\b", RegexOption.IGNORE_CASE)
+            .containsMatchIn(lowerGoal) || lowerGoal.contains("वीडियो")
+
         val stripped = goal
             .replace(Regex(appKeyword, RegexOption.IGNORE_CASE), " ")
             .replace(
                 Regex(
-                    "\\b(open|kholo|khol|chalu|karo|kar|de|do|par|pe|mein|me|aur|and|then|phir|fir|search|dhundo|find|karke|ka|ki|ke|ko|se|channel|video|song|gaana|gana|pehla|pehle|first|second|third|top|play|chalao|bajao|dekho|subscribe|like|share|bhejo|link|wala|wali|kaun|kya|mera|mere|on|in|for|the|to|a)\\b",
+                    "\\b(open|launch|start|go|kholo|khol|chalu|karo|kar|de|do|kardo|par|pe|mein|me|aur|and|then|phir|fir|search|dhundo|find|karke|ka|ki|ke|ko|se|channel|video|videos|song|songs|gaana|gana|music|track|pehla|pehle|first|second|third|top|play|chalao|bajao|suno|sunao|dekho|subscribe|like|share|bhejo|link|wala|wali|kaun|kya|mera|mere|mujhe|aap|please|zara|any|some|random|browser|browsers|chrome|verify|playback|check|confirm|using|with|into|from|result|results|app|koi|bhi|kuch|ek|ya|karna|chahiye|on|in|at|for|the|to|a|an)\\b",
                     RegexOption.IGNORE_CASE
                 ),
                 " "
@@ -1814,15 +1863,35 @@ object TaskExecutor {
             .trim(' ', ',', '.', '!', '?')
         // Also strip common Hindi Devanagari filler words
         val devanagariFillers = listOf(
-            "पर", "पे", "में", "मे", "का", "की", "के", "को", "से", "और", "चैनल", "वीडियो",
-            "पहला", "पहले", "दूसरा", "सर्च", "खोलो", "करो", "प्ले", "चलाओ", "सब्सक्राइब",
-            "बजाओ", "करके", "कर", "दे", "दो", "वाला", "वाली", "यूट्यूब"
+            "कोई", "भी", "कुछ", "एक", "मेरे", "लिए", "ब्राउज़र", "सत्यापित", "वेरिफाई",
+            "गाना", "सॉन्ग", "यूट्यूब", "पर", "पे", "में", "मे", "का", "की", "के", "को",
+            "से", "और", "चैनल", "वीडियो", "पहला", "पहले", "दूसरा", "सर्च", "खोलो", "करो",
+            "प्ले", "चलाओ", "सब्सक्राइब", "बजाओ", "करके", "कर", "दे", "दो", "वाला", "वाली"
         )
         var clean = stripped
         for (word in devanagariFillers) {
             clean = clean.replace(word, " ")
         }
         clean = clean.replace(Regex("\\s+"), " ").trim(' ', ',', '.', '!', '?')
+
+        if (clean.isBlank()) {
+            return when {
+                wantsSongOrMusic -> "trending songs"
+                wantsVideo -> "trending videos"
+                else -> ""
+            }
+        }
+        val genericDescriptors = setOf(
+            "trending", "new", "latest", "hindi", "punjabi", "english",
+            "sad", "romantic", "lofi", "old", "party", "best", "hit", "top"
+        )
+        if (clean.lowercase() in genericDescriptors) {
+            return when {
+                wantsSongOrMusic -> "$clean songs"
+                wantsVideo -> "$clean videos"
+                else -> clean
+            }
+        }
         // Common phonetic STT normalization for popular queries (e.g., Hindi/Hinglish voice "मिस्टर बेस्ट" -> "MrBeast")
         return when {
             clean.contains("मिस्टर बेस्ट") || clean.contains("मिस्टर बीस्ट") || clean.equals("mr beast", ignoreCase = true) -> "MrBeast"
@@ -2388,6 +2457,23 @@ object TaskExecutor {
                     return false to "type_text requires non-empty 'text' parameter."
                 }
 
+                val isBrowserPkg = isBrowserPackageName(beforeSnapshot.activePackageName)
+                val wantsUrlEntry = targetField.contains("url", ignoreCase = true) ||
+                    targetField.contains("address", ignoreCase = true) ||
+                    textToType.startsWith("http://", ignoreCase = true) ||
+                    textToType.startsWith("https://", ignoreCase = true)
+                val safeEditableFallback = beforeSnapshot.elements
+                    .filter { it.isEditable }
+                    .firstOrNull { el ->
+                        wantsUrlEntry || !isBrowserOmniboxNode(el, beforeSnapshot.activePackageName)
+                    }
+                if (targetField.isBlank() && isBrowserPkg && !wantsUrlEntry && safeEditableFallback == null) {
+                    val onlyHasOmnibox = beforeSnapshot.elements.any { it.isEditable && isBrowserOmniboxNode(it, beforeSnapshot.activePackageName) }
+                    if (onlyHasOmnibox) {
+                        return false to "Avoided typing '$textToType' into browser URL/omnibox bar; tap in-page Search or use open_app(YouTube, search_query) instead."
+                    }
+                }
+
                 val typeRes = if (JarvisAccessibilityService.activeInstance != null &&
                     JarvisAccessibilityService.testOverrideRootNodeProvider == null
                 ) {
@@ -2395,7 +2481,7 @@ object TaskExecutor {
                         context = context,
                         text = textToType,
                         targetHint = targetField.ifBlank {
-                            beforeSnapshot.elements.firstOrNull { it.isEditable }?.let { el ->
+                            safeEditableFallback?.let { el ->
                                 el.text.ifBlank { el.contentDescription }.ifBlank { null }
                             }
                         },
@@ -2415,12 +2501,9 @@ object TaskExecutor {
                                     viewId = targetField
                                 )
                             }
-                        } else {
-                            val firstEditable = beforeSnapshot.elements.firstOrNull { it.isEditable }
-                            if (firstEditable != null) {
-                                val hint = firstEditable.text.ifBlank { firstEditable.contentDescription }
-                                JarvisAccessibilityService.focusInputField(context, hint.ifBlank { null })
-                            }
+                        } else if (safeEditableFallback != null) {
+                            val hint = safeEditableFallback.text.ifBlank { safeEditableFallback.contentDescription }
+                            JarvisAccessibilityService.focusInputField(context, hint.ifBlank { null })
                         }
                     }
                     delay(25L)
@@ -2566,6 +2649,35 @@ object TaskExecutor {
                 false to "Unsupported action '$action'."
             }
         }
+    }
+
+    private fun isBrowserPackageName(pkg: String): Boolean {
+        val lower = pkg.lowercase()
+        return lower.contains("chrome") ||
+            lower.contains("browser") ||
+            lower.contains("brave") ||
+            lower.contains("opera") ||
+            lower.contains("edge") ||
+            lower.contains("firefox") ||
+            lower.contains("duckduckgo") ||
+            lower.contains("sbrowser")
+    }
+
+    private fun isBrowserOmniboxNode(el: ScreenElementSnapshot, pkg: String): Boolean {
+        if (!isBrowserPackageName(pkg)) return false
+        val idLower = el.viewIdResourceName.lowercase()
+        val textLower = "${el.text} ${el.contentDescription}".lowercase()
+        return idLower.contains("url_bar") ||
+            idLower.contains("location_bar") ||
+            idLower.contains("omnibox") ||
+            idLower.contains("address") ||
+            idLower.contains("url_field") ||
+            idLower.contains("search_box_text") ||
+            textLower.contains("http://") ||
+            textLower.contains("https://") ||
+            textLower.startsWith("m.youtube.com") ||
+            textLower.startsWith("youtube.com") ||
+            textLower.startsWith("www.")
     }
 
     private fun resolveFallbackCoordinates(

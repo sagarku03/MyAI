@@ -162,7 +162,7 @@ class LiveSpeechTurnDetector(
                 consecutiveOnsetFrames++
                 val immediateCommit = strongVoiceOverride && rawRms >= INSTANT_ONSET_RMS
                 if (consecutiveOnsetFrames >= ONSET_CONFIRM_FRAMES || immediateCommit) {
-                    val flushed = drainPreRollTail(maxFrames = 3)
+                    val flushed = drainPreRollTail(maxFrames = MAX_PREROLL_FRAMES)
                     isUserSpeaking = true
                     confirmedSpeechFrames = consecutiveOnsetFrames
                     speakingDurationMs = consecutiveOnsetFrames * FRAME_DURATION_MS
@@ -360,14 +360,14 @@ class LiveSpeechTurnDetector(
 
     companion object {
         const val FRAME_DURATION_MS = 40L
-        const val DEFAULT_END_OF_SPEECH_SILENCE_MS = 260L
+        const val DEFAULT_END_OF_SPEECH_SILENCE_MS = 340L
         // Soft comfort attenuation keeps ambient hum controlled while preserving soft onset audibility
         const val IDLE_NOISE_ATTENUATION_FACTOR = 0.22f
 
-        private const val CALIBRATION_FRAMES = 8
-        private const val INITIAL_CALIBRATION_HOLDOFF_FRAMES = 3 // ~120ms mic settle calibration before onset trigger
+        private const val CALIBRATION_FRAMES = 6
+        private const val INITIAL_CALIBRATION_HOLDOFF_FRAMES = 2 // ~80ms mic settle calibration before onset trigger
         private const val ONSET_CONFIRM_FRAMES = 2
-        private const val HANGOVER_FRAMES = 3 // 120ms trailing consonant protection (fast turn handoff)
+        private const val HANGOVER_FRAMES = 4 // 160ms trailing consonant protection (prevents short 'Hello' clipping)
         // Once 2+ vocal onset frames confirmed speech (not a click), short words ("Hello") MUST always finalize cleanly!
         private const val MIN_GENUINE_UTTERANCE_FRAMES = 2
         private const val MAX_PREROLL_FRAMES = 4 // 160ms look-back

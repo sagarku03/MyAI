@@ -633,6 +633,12 @@ class LiveAgentToolExecutor(
         return clickRes
     }
 
+    private fun resolveInstalledYouTubePackage(pm: PackageManager): String? {
+        return YOUTUBE_PACKAGE_CANDIDATES.firstOrNull { pkg ->
+            isPackageInstalled(pm, pkg) || pm.getLaunchIntentForPackage(pkg) != null
+        }
+    }
+
     private suspend fun launchYouTubeWithVerification(
         callId: String,
         searchQuery: String,
@@ -640,17 +646,24 @@ class LiveAgentToolExecutor(
         ordinalToPlay: Int = 0
     ): ToolExecutionOutcome {
         val pm = context.packageManager
-        val isYouTubeInstalled = isPackageInstalled(pm, YOUTUBE_PACKAGE) ||
-            pm.getLaunchIntentForPackage(YOUTUBE_PACKAGE) != null
+        val installedYtPkg = resolveInstalledYouTubePackage(pm)
+        val isYouTubeInstalled = installedYtPkg != null
+        val activeYtPkg = installedYtPkg ?: YOUTUBE_PACKAGE
+        val cleanSearchQuery = if (searchQuery.isNotBlank()) {
+            TaskExecutor.extractCompactSearchQuery("youtube $searchQuery", "youtube")
+                .ifBlank { searchQuery.trim() }
+        } else {
+            ""
+        }
 
-        if (searchQuery.isNotBlank()) {
-            ConversationContextManager.updateSearchQuery(searchQuery)
+        if (cleanSearchQuery.isNotBlank()) {
+            ConversationContextManager.updateSearchQuery(cleanSearchQuery)
             if (isYouTubeInstalled) {
                 try {
                     val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
-                        setPackage(YOUTUBE_PACKAGE)
-                        putExtra(SearchManager.QUERY, searchQuery)
-                        putExtra("query", searchQuery)
+                        setPackage(activeYtPkg)
+                        putExtra(SearchManager.QUERY, cleanSearchQuery)
+                        putExtra("query", cleanSearchQuery)
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     context.startActivity(searchIntent)
@@ -660,8 +673,8 @@ class LiveAgentToolExecutor(
                         put("status", "SUCCESS")
                         put("executed", true)
                         put("app_name", "YouTube")
-                        put("package_name", YOUTUBE_PACKAGE)
-                        put("search_query", searchQuery)
+                        put("package_name", activeYtPkg)
+                        put("search_query", cleanSearchQuery)
                         put("fallback_used", false)
                         if (ordinalToPlay > 0) {
                             put("video_played", videoPlayed)
@@ -672,13 +685,13 @@ class LiveAgentToolExecutor(
                         put(
                             "message",
                             if (videoPlayed) {
-                                "Launched YouTube app, searched for '$searchQuery', and started playing video #$ordinalToPlay ('${playRes?.matchedElementLabel}')."
+                                "Launched YouTube app, searched for '$cleanSearchQuery', and started playing video #$ordinalToPlay ('${playRes?.matchedElementLabel}')."
                             } else {
-                                "Launched YouTube app and searched for '$searchQuery'."
+                                "Launched YouTube app and searched for '$cleanSearchQuery'."
                             }
                         )
                     }
-                    val verification = evaluateAndAttachLaunchVerification("YouTube", YOUTUBE_PACKAGE, true, payload)
+                    val verification = evaluateAndAttachLaunchVerification("YouTube", activeYtPkg, true, payload)
                     val isSuccess = verification.verifiedForeground || !accessibilityBridge.isAccessibilityEnabled(context)
                     if (!isSuccess) {
                         return ToolExecutionOutcome(
@@ -700,9 +713,9 @@ class LiveAgentToolExecutor(
                         errorCode = null,
                         message = payload.optString("message"),
                         spokenHinglishSummary = if (videoPlayed) {
-                            "Maine YouTube open kar ke '$searchQuery' search kar diya hai aur video #${ordinalToPlay} ('${playRes?.matchedElementLabel}') play kar diya hai."
+                            "Maine YouTube open kar ke '$cleanSearchQuery' search kar diya hai aur video #${ordinalToPlay} ('${playRes?.matchedElementLabel}') play kar diya hai."
                         } else {
-                            "Maine YouTube open kar ke '$searchQuery' search kar diya hai."
+                            "Maine YouTube open kar ke '$cleanSearchQuery' search kar diya hai."
                         },
                         responseJson = payload
                     )
@@ -713,13 +726,13 @@ class LiveAgentToolExecutor(
 
             if (allowBrowserFallback || isYouTubeInstalled) {
                 return try {
-                    val encoded = Uri.encode(searchQuery)
+                    val encoded = Uri.encode(cleanSearchQuery)
                     val viewIntent = Intent(
                         Intent.ACTION_VIEW,
                         Uri.parse("https://www.youtube.com/results?search_query=$encoded")
                     ).apply {
                         if (isYouTubeInstalled) {
-                            setPackage(YOUTUBE_PACKAGE)
+                            setPackage(activeYtPkg)
                         }
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
@@ -730,8 +743,8 @@ class LiveAgentToolExecutor(
                         put("status", "SUCCESS")
                         put("executed", true)
                         put("app_name", "YouTube")
-                        put("package_name", if (isYouTubeInstalled) YOUTUBE_PACKAGE else "browser")
-                        put("search_query", searchQuery)
+                        put("package_name", if (isYouTubeInstalled) activeYtPkg else "browser")
+                        put("search_query", cleanSearchQuery)
                         put("fallback_used", !isYouTubeInstalled)
                         if (ordinalToPlay > 0) {
                             put("video_played", videoPlayed)
@@ -742,15 +755,15 @@ class LiveAgentToolExecutor(
                         put(
                             "message",
                             if (videoPlayed) {
-                                "Opened YouTube search for '$searchQuery' and started playing video #$ordinalToPlay ('${playRes?.matchedElementLabel}')."
+                                "Opened YouTube search for '$cleanSearchQuery' and started playing video #$ordinalToPlay ('${playRes?.matchedElementLabel}')."
                             } else if (isYouTubeInstalled) {
-                                "Opened YouTube search for '$searchQuery'."
+                                "Opened YouTube search for '$cleanSearchQuery'."
                             } else {
-                                "YouTube app is not installed; opened YouTube search for '$searchQuery' in the web browser."
+                                "YouTube app is not installed; opened YouTube search for '$cleanSearchQuery' in the web browser."
                             }
                         )
                     }
-                    val verification = evaluateAndAttachLaunchVerification("YouTube", if (isYouTubeInstalled) YOUTUBE_PACKAGE else "browser", true, payload)
+                    val verification = evaluateAndAttachLaunchVerification("YouTube", if (isYouTubeInstalled) activeYtPkg else "browser", true, payload)
                     val isSuccess = verification.verifiedForeground || !accessibilityBridge.isAccessibilityEnabled(context)
                     if (!isSuccess) {
                         return ToolExecutionOutcome(
@@ -772,31 +785,45 @@ class LiveAgentToolExecutor(
                         errorCode = null,
                         message = payload.optString("message"),
                         spokenHinglishSummary = if (videoPlayed) {
-                            "Maine YouTube par '$searchQuery' search kar ke video #${ordinalToPlay} ('${playRes?.matchedElementLabel}') play kar diya hai."
+                            "Maine YouTube par '$cleanSearchQuery' search kar ke video #${ordinalToPlay} ('${playRes?.matchedElementLabel}') play kar diya hai."
                         } else if (isYouTubeInstalled) {
-                            "Maine YouTube par '$searchQuery' search kar diya hai."
+                            "Maine YouTube par '$cleanSearchQuery' search kar diya hai."
                         } else {
-                            "YouTube app installed nahi mila, isliye maine browser mein YouTube par '$searchQuery' open kar diya hai."
+                            "YouTube app installed nahi mila, isliye maine browser mein YouTube par '$cleanSearchQuery' open kar diya hai."
                         },
                         responseJson = payload
                     )
                 } catch (e: Exception) {
-                    evaluateAndAttachLaunchVerification("YouTube", YOUTUBE_PACKAGE, false, null)
+                    evaluateAndAttachLaunchVerification("YouTube", activeYtPkg, false, null)
                     buildErrorOutcome(
                         callId = callId,
                         toolName = TOOL_LAUNCH_APPLICATION,
                         errorCode = "LAUNCH_FAILED",
-                        message = "Failed to open YouTube search for '$searchQuery': ${e.localizedMessage}",
-                        spokenHinglishSummary = "YouTube par '$searchQuery' open karne mein error aaya."
+                        message = "Failed to open YouTube search for '$cleanSearchQuery': ${e.localizedMessage}",
+                        spokenHinglishSummary = "YouTube par '$cleanSearchQuery' open karne mein error aaya."
                     )
                 }
             }
         }
 
         // Standard "Open YouTube" without search query
-        val nativeOutcome = tryLaunchPackage(YOUTUBE_PACKAGE, "YouTube")
-        if (nativeOutcome != null && nativeOutcome.executed) {
-            return nativeOutcome.copy(callId = callId)
+        val nativeOutcome = tryLaunchPackage(activeYtPkg, "YouTube")
+        if (nativeOutcome != null) {
+            if (nativeOutcome.executed) {
+                return nativeOutcome.copy(callId = callId)
+            }
+            // If launch Intent succeeded on an installed YouTube client and only accessibility settle timed out,
+            // do NOT falsely report "YouTube installed nahi hai" or hijack to mobile browser!
+            if (isYouTubeInstalled && nativeOutcome.errorCode == "APP_LAUNCH_TIMEOUT") {
+                return nativeOutcome.copy(
+                    callId = callId,
+                    executed = true,
+                    status = "SUCCESS",
+                    errorCode = null,
+                    message = "Launched installed YouTube app ($activeYtPkg); UI is settling.",
+                    spokenHinglishSummary = "Maine YouTube app launch kar diya hai."
+                )
+            }
         }
 
         if (allowBrowserFallback) {
@@ -4274,6 +4301,14 @@ class LiveAgentToolExecutor(
         const val TOOL_OPEN_SPOTIFY_MUSIC = ToolRegistry.TOOL_OPEN_SPOTIFY_MUSIC
 
         const val YOUTUBE_PACKAGE = "com.google.android.youtube"
+        val YOUTUBE_PACKAGE_CANDIDATES = listOf(
+            "com.google.android.youtube",
+            "com.google.android.apps.youtube.mango",
+            "app.revanced.android.youtube",
+            "app.rvx.android.youtube",
+            "com.vanced.android.youtube",
+            "com.google.android.apps.youtube.music"
+        )
         const val CHROME_PACKAGE = "com.android.chrome"
 
         private val KNOWN_APP_PACKAGES: Map<String, Pair<List<String>, String>> = mapOf(
@@ -5003,7 +5038,14 @@ class LiveAgentToolExecutor(
                         put("name", outcome.toolName)
                         put("response", outcome.responseJson)
                         if (includeScheduling && outcome.toolName == ToolRegistry.TOOL_EXECUTE_SCREEN_OPERATOR_GOAL) {
-                            put("scheduling", if (outcome.executed) "WHEN_IDLE" else "INTERRUPT")
+                            put(
+                                "scheduling",
+                                if (outcome.executed || outcome.status == "STARTED" || outcome.status == "ALREADY_IN_PROGRESS") {
+                                    "WHEN_IDLE"
+                                } else {
+                                    "INTERRUPT"
+                                }
+                            )
                         }
                     }
                 )
