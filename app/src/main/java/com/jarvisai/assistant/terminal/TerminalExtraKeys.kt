@@ -153,6 +153,32 @@ object TerminalExtraKeys {
         return mod
     }
 
+    private fun keyCodeLabel(keyCode: Int): String = when (keyCode) {
+        in KeyEvent.KEYCODE_A..KeyEvent.KEYCODE_Z -> ('a' + (keyCode - KeyEvent.KEYCODE_A)).toString()
+        in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> ('0' + (keyCode - KeyEvent.KEYCODE_0)).toString()
+        KeyEvent.KEYCODE_TAB -> "tab"
+        KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> "enter"
+        KeyEvent.KEYCODE_SPACE -> "space"
+        KeyEvent.KEYCODE_ESCAPE -> "escape"
+        KeyEvent.KEYCODE_DPAD_UP -> "up"
+        KeyEvent.KEYCODE_DPAD_DOWN -> "down"
+        KeyEvent.KEYCODE_DPAD_LEFT -> "left"
+        KeyEvent.KEYCODE_DPAD_RIGHT -> "right"
+        KeyEvent.KEYCODE_PAGE_UP -> "page_up"
+        KeyEvent.KEYCODE_PAGE_DOWN -> "page_down"
+        KeyEvent.KEYCODE_MOVE_HOME -> "home"
+        KeyEvent.KEYCODE_MOVE_END -> "end"
+        KeyEvent.KEYCODE_DEL -> "del"
+        KeyEvent.KEYCODE_MINUS -> "-"
+        KeyEvent.KEYCODE_EQUALS -> "="
+        KeyEvent.KEYCODE_SLASH -> "/"
+        KeyEvent.KEYCODE_COMMA -> ","
+        KeyEvent.KEYCODE_PERIOD -> "."
+        KeyEvent.KEYCODE_LEFT_BRACKET -> "["
+        KeyEvent.KEYCODE_RIGHT_BRACKET -> "]"
+        else -> KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_").lowercase()
+    }
+
     /** Matches a key press + ctrl/alt state against configured session shortcuts. */
     fun matchShortcut(
         shortcuts: List<SessionShortcut>,
@@ -161,17 +187,26 @@ object TerminalExtraKeys {
         alt: Boolean,
         shift: Boolean = false
     ): SessionShortcutAction? {
-        val label = KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_").lowercase()
+        val label = keyCodeLabel(keyCode)
         for (sc in shortcuts) {
             val parts = sc.combo.lowercase().split('+').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val needCtrl = "ctrl" in parts || "control" in parts
             val needAlt = "alt" in parts
             val needShift = "shift" in parts
-            val keyToken = parts.firstOrNull { it !in setOf("ctrl", "control", "alt", "shift") } ?: continue
-            if (needCtrl == ctrl && needAlt == alt && (!needShift || shift)) {
-                if (keyToken == label || (keyToken.length == 1 && label == keyToken)) {
-                    return sc.action
-                }
+            val rawToken = parts.firstOrNull { it !in setOf("ctrl", "control", "alt", "shift") } ?: continue
+            val keyToken = when (rawToken) {
+                "esc" -> "escape"
+                "pgup" -> "page_up"
+                "pgdn" -> "page_down"
+                "return" -> "enter"
+                "dpad_up" -> "up"
+                "dpad_down" -> "down"
+                "dpad_left" -> "left"
+                "dpad_right" -> "right"
+                else -> rawToken
+            }
+            if (needCtrl == ctrl && needAlt == alt && (!needShift || shift) && keyToken == label) {
+                return sc.action
             }
         }
         return null
