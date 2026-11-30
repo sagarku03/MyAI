@@ -81,7 +81,8 @@ class OpenCodeChatBackend(
         val (outboundPrompt, ctxFingerprint) = com.jarvisai.assistant.data.context.GlobalContext.wrap(
             chatId = conv.id,
             hasEarlierMessages = hasEarlier,
-            text = expanded
+            text = expanded,
+            after = true
         )
 
         val userMsgId = UUID.randomUUID().toString()

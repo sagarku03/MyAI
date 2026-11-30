@@ -196,6 +196,13 @@ class AuthPreferences private constructor(context: Context) {
                 p == "cloudcode-default" ||
                 p == "none"
         }
+
+        private val _agyBridgeHttpUrl = MutableStateFlow(DEFAULT_BRIDGE_HTTP_URL)
+
+        fun updateBridgeHttpUrl(url: String) {
+            currentBridgeHttpUrl = url
+            _agyBridgeHttpUrl.value = url
+        }
     }
 
     private val prefs: SharedPreferences =
@@ -489,7 +496,7 @@ class AuthPreferences private constructor(context: Context) {
         val savedHub = prefs.getString("agy_hub_url", null)?.takeIf { it.isNotBlank() }
         val savedBridge = prefs.getString("agy_bridge_http_url", null)?.takeIf { it.isNotBlank() }
         currentHubUrl = savedHub ?: defaultLocalHubUrl(isChrootModeSync())
-        currentBridgeHttpUrl = savedBridge ?: defaultLocalBridgeUrl(isChrootModeSync())
+        updateBridgeHttpUrl(savedBridge ?: defaultLocalBridgeUrl(isChrootModeSync()))
         currentRemoteMode = prefs.getBoolean("remote_mode", false)
         currentRemoteTunnel = prefs.getBoolean("remote_tunnel", false)
         currentEdgeHeaderName = prefs.getString("edge_header_name", null)?.takeIf { it.isNotBlank() } ?: DEFAULT_EDGE_HEADER_NAME
@@ -525,7 +532,7 @@ class AuthPreferences private constructor(context: Context) {
         val hub = defaultLocalHubUrl(chroot)
         val bridge = defaultLocalBridgeUrl(chroot)
         currentHubUrl = hub
-        currentBridgeHttpUrl = bridge
+        updateBridgeHttpUrl(bridge)
         prefs.edit().putString("agy_hub_url", hub).putString("agy_bridge_http_url", bridge).apply()
     }
 
@@ -734,5 +741,16 @@ class AuthPreferences private constructor(context: Context) {
     fun getAppFontScaleSync(): Float = prefs.getFloat("app_font_scale", 1f).coerceIn(0.75f, 1.30f)
     fun saveAppFontScale(scale: Float) {
         prefs.edit().putFloat("app_font_scale", scale.coerceIn(0.75f, 1.30f)).apply()
+    }
+
+    val agyBridgeHttpUrl: StateFlow<String> get() = _agyBridgeHttpUrl.asStateFlow()
+
+    private val _themeMode by lazy { MutableStateFlow(getThemeModeSync()) }
+    val themeMode: StateFlow<String> get() = _themeMode.asStateFlow()
+    fun getThemeModeSync(): String = prefs.getString("theme_mode", "DARK") ?: "DARK"
+    fun saveThemeMode(mode: String) {
+        val norm = if (mode in setOf("AUTO", "SYSTEM", "LIGHT", "DARK")) mode else "DARK"
+        prefs.edit().putString("theme_mode", norm).apply()
+        _themeMode.value = norm
     }
 }

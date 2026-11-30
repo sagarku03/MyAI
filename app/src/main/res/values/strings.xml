@@ -57,4 +57,5 @@
     <string name="widget_scripts_description">Run your ~/.shortcuts scripts, like Termux:Widget</string>
     <string name="shortcut_script_label">Agentra script</string>
     <string name="controls_scripts_label">Agentra scripts</string>
+    <string name="interceptor_name">Interceptor</string>
 </resources>

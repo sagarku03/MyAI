@@ -1,641 +1,775 @@
 package com.jarvisai.assistant.ui.components
 
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.*
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.HelpOutline
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jarvisai.assistant.model.ChoiceResponseItem
-import com.jarvisai.assistant.model.QuestionnaireQuestion
-import com.jarvisai.assistant.model.ToolCall
-import com.jarvisai.assistant.model.ToolCallStatus
+import com.jarvisai.assistant.data.remote.dto.AskQuestionOptionDto
+import com.jarvisai.assistant.data.remote.dto.AskQuestionResponseItemDto
+import com.jarvisai.assistant.domain.model.*
+import com.jarvisai.assistant.theme.ClaudeTerracotta
+import com.jarvisai.assistant.theme.QuotaGreen
+import com.jarvisai.assistant.i18n.L
 
-/**
- * Resolves a human-readable answer summary for a single question from structured fields first,
- * falling back cleanly to toolCall.output lines when viewing older persisted messages.
- */
-private fun resolveQuestionAnswerText(
-    questionItem: QuestionnaireQuestion,
-    fallbackOutput: String,
-    isSkipped: Boolean
-): String {
-    val labelParts = questionItem.selectedOptionIds.map { sel ->
-        val matched = questionItem.options.find {
-            it.resolvedOptionId() == sel || it.resolvedDisplayText() == sel
-        }
-        matched?.resolvedDisplayText() ?: sel
-    }.filter { it.isNotBlank() }.toMutableList()
+/** True where the chat shows unanswered questions in the docked question panel; the card then stays compact. */
+val LocalQuestionPanelActive = staticCompositionLocalOf { false }
 
-    if (questionItem.customAnswer.isNotBlank()) {
-        labelParts.add(questionItem.customAnswer.trim())
-    }
-    if (labelParts.isNotEmpty()) {
-        return labelParts.joinToString(", ")
-    }
-
-    if (isSkipped) return "Skipped"
-
-    // Fallback parse from output format: "- <question>: <answer>"
-    val outputLines = fallbackOutput.lines()
-    val matchingLine = outputLines.firstOrNull { line ->
-        val cleaned = line.trim().removePrefix("- ").trim()
-        cleaned.startsWith(questionItem.question.take(24), ignoreCase = true) && cleaned.contains(":")
-    }
-    if (matchingLine != null) {
-        val afterColon = matchingLine.substringAfter(":").trim()
-        if (afterColon.isNotBlank()) return afterColon
-    }
-    return fallbackOutput.trim().ifBlank { "Confirmed" }
-}
-
-/**
- * In-stream status & summary card for the `ask_question` tool call.
- * - While waiting: compact dark card ("Waiting for your answer") with bulleted questions and pointer
- *   to the interactive panel docked directly above the message box.
- * - Once submitted/skipped: green-bordered "Preferences Submitted" summary card showing every Q & A pair.
- */
 @Composable
 fun ChoiceQuestionnaireCard(
     toolCall: ToolCall,
-    onSubmit: (toolCall: ToolCall, responses: List<ChoiceResponseItem>) -> Unit = { _, _ -> },
-    onSkip: (toolCall: ToolCall) -> Unit = {},
-    onTapPrompt: (() -> Unit)? = null,
+    onSubmit: (responses: List<AskQuestionResponseItemDto>, summary: String) -> Unit,
+    onSkip: (responses: List<AskQuestionResponseItemDto>) -> Unit,
+    onCancel: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val questionnaire = toolCall.questionnaire ?: return
-    val isCompleted = toolCall.status == ToolCallStatus.SUCCESS
-    val isSkipped = isCompleted && toolCall.output.startsWith("Skipped", ignoreCase = true)
+    val questionnaire = toolCall.questionnaire
 
-    if (!isCompleted) {
-        // Pending card: "Waiting for your answer"
+    val isCompleted = toolCall.status == "SUCCESS" || toolCall.status == "COMPLETED" || toolCall.status == "DONE"
+
+    if (questionnaire == null || questionnaire.questions.isEmpty()) {
+        // Fallback display if unparseable
         Surface(
             modifier = modifier
                 .fillMaxWidth()
-                .padding(vertical = 6.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .clickable(enabled = onTapPrompt != null) { onTapPrompt?.invoke() }
-                .testTag("choice_questionnaire_card_${toolCall.id}"),
-            shape = RoundedCornerShape(16.dp),
-            color = Color(0xFF0D1119),
-            border = BorderStroke(1.dp, Color(0xFF263042))
+                .padding(vertical = 4.dp),
+            shape = RoundedCornerShape(12.dp),
+            color = com.jarvisai.assistant.theme.AppColors.card,
+            border = BorderStroke(1.dp, com.jarvisai.assistant.theme.AppColors.border)
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Outlined.HelpOutline,
-                        contentDescription = "Waiting for your answer",
-                        tint = Color(0xFF4C8DF6),
-                        modifier = Modifier.size(20.dp)
+                        imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                        contentDescription = null,
+                        tint = ClaudeTerracotta,
+                        modifier = Modifier.size(16.dp)
                     )
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Waiting for your answer",
+                        text = L.components.choiceQuestionnaireCard.questionnaire,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = Color(0xFFF8FAFC)
+                        color = com.jarvisai.assistant.theme.AppColors.onBackground
                     )
                 }
-
-                Column(
-                    modifier = Modifier.padding(start = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    questionnaire.questions.forEach { qItem ->
-                        Row(
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "•",
-                                fontSize = 13.5.sp,
-                                color = Color(0xFF94A3B8)
-                            )
-                            Text(
-                                text = qItem.question,
-                                fontSize = 13.5.sp,
-                                lineHeight = 19.sp,
-                                color = Color(0xFFA1A1AA)
-                            )
-                        }
-                    }
-                }
-
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Answer in the panel above the message box.",
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color(0xFF6B8AFF)
+                    text = toolCall.command,
+                    fontSize = 12.sp,
+                    color = com.jarvisai.assistant.theme.AppColors.textSecondary
                 )
             }
         }
-    } else {
-        // Completed card: green-bordered "Preferences Submitted"
-        val borderColor = if (isSkipped) Color(0xFF475569) else Color(0xFF1E8E5A)
-        val iconColor = if (isSkipped) Color(0xFF94A3B8) else Color(0xFF22C55E)
-
-        Surface(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(vertical = 6.dp)
-                .testTag("choice_questionnaire_card_${toolCall.id}"),
-            shape = RoundedCornerShape(16.dp),
-            color = Color(0xFF0D1119),
-            border = BorderStroke(1.2.dp, borderColor)
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isSkipped) Icons.Outlined.Close else Icons.Default.CheckCircle,
-                        contentDescription = if (isSkipped) "Preferences Skipped" else "Preferences Submitted",
-                        tint = iconColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = if (isSkipped) "Preferences Skipped" else "Preferences Submitted",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = Color(0xFFF8FAFC)
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xFF131823),
-                    border = BorderStroke(1.dp, Color(0xFF1E2634)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-                    ) {
-                        questionnaire.questions.forEachIndexed { idx, qItem ->
-                            if (idx > 0) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    thickness = 1.dp,
-                                    color = Color(0xFF1E2634)
-                                )
-                            }
-                            val answerDisplay = resolveQuestionAnswerText(
-                                questionItem = qItem,
-                                fallbackOutput = toolCall.output,
-                                isSkipped = isSkipped
-                            )
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "Q:",
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF60A5FA)
-                                    )
-                                    Text(
-                                        text = qItem.question,
-                                        fontSize = 13.5.sp,
-                                        lineHeight = 19.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color(0xFFE2E8F0)
-                                    )
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "↳ A:",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = iconColor
-                                    )
-                                    Text(
-                                        text = answerDisplay,
-                                        fontSize = 13.5.sp,
-                                        lineHeight = 19.sp,
-                                        color = Color(0xFFF1F5F9)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Interactive stepper panel docked directly above the message composer bar when an active
- * `ask_question` tool call is awaiting user input.
- */
-@Composable
-fun AskQuestionBottomPanel(
-    toolCall: ToolCall,
-    onSubmit: (toolCall: ToolCall, responses: List<ChoiceResponseItem>) -> Unit,
-    onSkip: (toolCall: ToolCall) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val questionnaire = toolCall.questionnaire ?: return
-    val questions = questionnaire.questions
-    if (questions.isEmpty()) return
-
-    var currentIndex by remember(toolCall.id) { mutableIntStateOf(0) }
-    val safeIndex = currentIndex.coerceIn(0, questions.lastIndex)
-    val currentQuestion = questions[safeIndex]
-
-    // Use immutable Sets as map values so every selection triggers instant Compose recomposition
-    val selectedOptions = remember(toolCall.id) { mutableStateMapOf<String, Set<String>>() }
-    val customAnswers = remember(toolCall.id) { mutableStateMapOf<String, String>() }
-
-    fun qKey(index: Int, q: QuestionnaireQuestion): String = "${index}_${q.question}"
-
-    val currentKey = qKey(safeIndex, currentQuestion)
-    val selectedForCurrent = selectedOptions[currentKey] ?: emptySet()
-    val customForCurrent = customAnswers[currentKey] ?: ""
-    val hasAnswerForCurrent = selectedForCurrent.isNotEmpty() || customForCurrent.isNotBlank()
-    val isLastQuestion = safeIndex >= questions.lastIndex
-
-    val anyAnswered = questions.indices.any { idx ->
-        val k = qKey(idx, questions[idx])
-        (selectedOptions[k]?.isNotEmpty() == true) || (!customAnswers[k].isNullOrBlank())
+        return
     }
 
-    fun dispatchAllResponses() {
-        val responseList = questions.mapIndexed { idx, q ->
-            val k = qKey(idx, q)
-            ChoiceResponseItem(
-                question = q.question,
-                selectedOptionIds = selectedOptions[k]?.toList() ?: emptyList(),
-                writeInResponse = customAnswers[k]?.trim()?.takeIf { it.isNotBlank() }
-            )
-        }
-        onSubmit(toolCall, responseList)
+    if (LocalQuestionPanelActive.current && !isCompleted) {
+        QuestionPanelStatusRow(toolCall, questionnaire, modifier)
+        return
     }
+
+    // State for user selections: Map of QuestionId -> Set of selected OptionIds/Labels
+    val selectedOptions = remember { mutableStateMapOf<String, Set<String>>() }
+    // State for custom write-in answers: Map of QuestionId -> Custom text
+    val customAnswers = remember { mutableStateMapOf<String, String>() }
+    // State tracking whether "Other" is checked for a QuestionId
+    val otherSelected = remember { mutableStateMapOf<String, Boolean>() }
+
+    val hasSelections = selectedOptions.values.any { it.isNotEmpty() } ||
+            customAnswers.values.any { it.isNotBlank() }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .testTag("ask_question_bottom_panel_${toolCall.id}"),
-        shape = RoundedCornerShape(20.dp),
-        color = Color(0xFF0E131D),
-        tonalElevation = 6.dp,
-        shadowElevation = 8.dp,
-        border = BorderStroke(1.2.dp, Color(0xFF263145))
+            .padding(vertical = 6.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = com.jarvisai.assistant.theme.AppColors.card,
+        border = BorderStroke(
+            1.2.dp,
+            if (isCompleted) QuotaGreen.copy(alpha = 0.5f) else com.jarvisai.assistant.theme.AppColors.border
+        )
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp)
         ) {
-            // Header row: Badge + Title + Step Indicators + Dismiss/Skip X button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF17253B)),
-                    contentAlignment = Alignment.Center
+            if (isCompleted) {
+                // Completed Summary State
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.HelpOutline,
-                        contentDescription = "Clarifying question",
-                        tint = Color(0xFF4C8DF6),
-                        modifier = Modifier.size(20.dp)
+                        imageVector = Icons.Default.CheckCircle,
+                        contentDescription = null,
+                        tint = QuotaGreen,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = L.components.choiceQuestionnaireCard.preferencesSubmitted,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = com.jarvisai.assistant.theme.AppColors.onBackground
                     )
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (questions.size == 1) "Antigravity has 1 question" else "Antigravity has ${questions.size} questions",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp,
-                        color = Color(0xFFF8FAFC),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        questions.indices.forEach { idx ->
-                            val k = qKey(idx, questions[idx])
-                            val isAnsweredIdx = (selectedOptions[k]?.isNotEmpty() == true) || (!customAnswers[k].isNullOrBlank())
-                            val isActive = idx == safeIndex
-                            Box(
-                                modifier = Modifier
-                                    .height(6.dp)
-                                    .width(if (isActive) 18.dp else 6.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            isActive -> Color(0xFF3B82F6)
-                                            isAnsweredIdx -> Color(0xFF22C55E)
-                                            else -> Color(0xFF334155)
-                                        }
-                                    )
+                val pairs = remember(toolCall.output, questionnaire) {
+                    parseAnswerSummary(toolCall.output, questionnaire)
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(com.jarvisai.assistant.theme.AppColors.fill)
+                        .border(BorderStroke(1.dp, com.jarvisai.assistant.theme.AppColors.border), RoundedCornerShape(8.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    pairs.forEachIndexed { index, item ->
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            // Question row with Q prefix
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    text = L.components.choiceQuestionnaireCard.q,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = com.jarvisai.assistant.theme.AppColors.info,
+                                    modifier = Modifier.padding(end = 6.dp)
+                                )
+                                Text(
+                                    text = item.question,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = com.jarvisai.assistant.theme.AppColors.onBackground,
+                                    lineHeight = 17.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            // Answer row with A / arrow prefix
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    text = "↳ A:",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = QuotaGreen,
+                                    modifier = Modifier.padding(start = 6.dp, end = 6.dp)
+                                )
+                                Text(
+                                    text = item.answer,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = com.jarvisai.assistant.theme.AppColors.onBackground,
+                                    lineHeight = 17.sp,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+
+                        if (index < pairs.lastIndex) {
+                            HorizontalDivider(
+                                color = com.jarvisai.assistant.theme.AppColors.card,
+                                thickness = 1.dp,
+                                modifier = Modifier.padding(top = 4.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "${safeIndex + 1} of ${questions.size}",
-                            fontSize = 12.sp,
-                            color = Color(0xFF94A3B8)
+                    }
+                }
+            } else {
+                // Interactive Questionnaire matching IMG20260923211226.jpg design
+                questionnaire.questions.forEachIndexed { qIndex, question ->
+                    val isOtherChecked = otherSelected[question.id] == true
+                    val currentCustomText = customAnswers[question.id] ?: ""
+
+                    QuestionBlockView(
+                        question = question,
+                        questionNumber = qIndex + 1,
+                        totalQuestions = questionnaire.questions.size,
+                        selectedOptions = selectedOptions,
+                        isOtherChecked = isOtherChecked,
+                        customText = currentCustomText,
+                        onOptionToggled = { optId ->
+                            val current = selectedOptions[question.id] ?: emptySet()
+                            if (question.isMultiSelect) {
+                                val next = if (current.contains(optId)) current - optId else current + optId
+                                selectedOptions[question.id] = next
+                            } else {
+                                otherSelected[question.id] = false
+                                selectedOptions[question.id] = if (current.contains(optId)) emptySet() else setOf(optId)
+                            }
+                        },
+                        onOtherToggled = {
+                            val nextChecked = !isOtherChecked
+                            otherSelected[question.id] = nextChecked
+                            if (!question.isMultiSelect && nextChecked) {
+                                selectedOptions[question.id] = emptySet()
+                            }
+                        },
+                        onCustomTextChanged = { text ->
+                            customAnswers[question.id] = text
+                        }
+                    )
+
+                    if (qIndex < questionnaire.questions.lastIndex) {
+                        Spacer(modifier = Modifier.height(18.dp))
+                        HorizontalDivider(
+                            color = com.jarvisai.assistant.theme.AppColors.card,
+                            thickness = 1.dp,
+                            modifier = Modifier.padding(vertical = 4.dp)
                         )
+                        Spacer(modifier = Modifier.height(4.dp))
                     }
                 }
 
-                IconButton(
-                    onClick = { onSkip(toolCall) },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("questionnaire_close_button")
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Action Bar matching Screenshot (Cancel on left, Skip and Submit on right)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Skip all questions",
-                        tint = Color(0xFF94A3B8),
-                        modifier = Modifier.size(20.dp)
+                    // Left: Cancel Button
+                    TextButton(
+                        onClick = { onCancel?.invoke() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text(
+                            text = L.common.cancel,
+                            fontSize = 12.5.sp,
+                            color = com.jarvisai.assistant.theme.AppColors.textSecondary
+                        )
+                    }
+
+                    // Right: Skip and Continue/Submit Buttons
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = {
+                                val skipResponses = questionnaire.questions.map { q ->
+                                    AskQuestionResponseItemDto(
+                                        question = q.prompt,
+                                        options = q.options.map { AskQuestionOptionDto(id = it.id, text = it.label) },
+                                        isMultiSelect = if (q.isMultiSelect) true else null,
+                                        skipped = true
+                                    )
+                                }
+                                onSkip(skipResponses)
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text(
+                                text = L.common.skip,
+                                fontSize = 12.5.sp,
+                                color = com.jarvisai.assistant.theme.AppColors.textSecondary
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        Button(
+                            onClick = {
+                                val responses = questionnaire.questions.map { q ->
+                                    val opts = q.options.map { AskQuestionOptionDto(id = it.id, text = it.label) }
+                                    val selected = selectedOptions[q.id] ?: emptySet()
+                                    val isOther = otherSelected[q.id] == true
+                                    val customText = customAnswers[q.id]?.trim().orEmpty()
+
+                                    if (selected.isEmpty() && (!isOther || customText.isBlank())) {
+                                        AskQuestionResponseItemDto(
+                                            question = q.prompt,
+                                            options = opts,
+                                            isMultiSelect = if (q.isMultiSelect) true else null,
+                                            skipped = true
+                                        )
+                                    } else {
+                                        AskQuestionResponseItemDto(
+                                            question = q.prompt,
+                                            options = opts,
+                                            isMultiSelect = if (q.isMultiSelect) true else null,
+                                            selectedOptionIds = if (selected.isNotEmpty()) selected.toList() else null,
+                                            writeInResponse = if (isOther && customText.isNotBlank()) customText else null
+                                        )
+                                    }
+                                }
+                                val summary = formatSelectionsSummary(
+                                    questionnaire = questionnaire,
+                                    selectedOptions = selectedOptions,
+                                    otherSelected = otherSelected,
+                                    customAnswers = customAnswers
+                                )
+                                onSubmit(responses, summary)
+                            },
+                            enabled = hasSelections,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ClaudeTerracotta,
+                                disabledContainerColor = ClaudeTerracotta.copy(alpha = 0.3f),
+                                contentColor = Color.White,
+                                disabledContentColor = Color.White.copy(alpha = 0.5f)
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Send,
+                                contentDescription = null,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (questionnaire.questions.size > 1) L.components.choiceQuestionnaireCard.submitAll else L.components.choiceQuestionnaireCard.submit,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuestionBlockView(
+    question: ChoiceQuestion,
+    questionNumber: Int,
+    totalQuestions: Int,
+    selectedOptions: Map<String, Set<String>>,
+    isOtherChecked: Boolean,
+    customText: String,
+    onOptionToggled: (String) -> Unit,
+    onOtherToggled: () -> Unit,
+    onCustomTextChanged: (String) -> Unit
+) {
+    val currentSelected = selectedOptions[question.id] ?: emptySet()
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // Question Header: Icon + Title + Multi-select Pill
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ChatBubbleOutline,
+                contentDescription = null,
+                tint = com.jarvisai.assistant.theme.AppColors.textSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Text(
+                text = question.prompt,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = com.jarvisai.assistant.theme.AppColors.onBackground,
+                modifier = Modifier.weight(1f).semantics { heading() }
+            )
+
+            if (question.isMultiSelect) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = com.jarvisai.assistant.theme.AppColors.fill,
+                    modifier = Modifier.padding(start = 4.dp)
+                ) {
+                    Text(
+                        text = L.components.choiceQuestionnaireCard.multiSelect,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = com.jarvisai.assistant.theme.AppColors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+            } else if (totalQuestions > 1) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = com.jarvisai.assistant.theme.AppColors.fill,
+                    modifier = Modifier.padding(start = 4.dp)
+                ) {
+                    Text(
+                        text = "$questionNumber of $totalQuestions",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = com.jarvisai.assistant.theme.AppColors.textSecondary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Current Question Prompt
-            Text(
-                text = currentQuestion.question,
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp,
-                lineHeight = 22.sp,
-                color = Color(0xFFF8FAFC)
-            )
+        if (!question.description.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = if (currentQuestion.isMultiSelect) "Choose one or more" else "Choose one",
-                fontSize = 12.5.sp,
-                color = Color(0xFF94A3B8)
+                text = question.description,
+                fontSize = 11.5.sp,
+                color = com.jarvisai.assistant.theme.AppColors.textSecondary,
+                modifier = Modifier.padding(start = 24.dp)
             )
+        }
 
-            Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-            // Scrollable options + optional write-in field
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 260.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                currentQuestion.options.forEach { opt ->
-                    val optionId = opt.resolvedOptionId()
-                    val optionDisplayText = opt.resolvedDisplayText()
-                    val isChecked = selectedForCurrent.contains(optionId)
+        // Options List
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            question.options.forEachIndexed { optIndex, option ->
+                val isSelected = currentSelected.contains(option.id) || currentSelected.contains(option.label)
 
-                    val borderColor by animateColorAsState(
-                        targetValue = if (isChecked) Color(0xFF3B82F6) else Color(0xFF232C3D),
-                        label = "panel_option_border"
-                    )
-                    val containerColor by animateColorAsState(
-                        targetValue = if (isChecked) Color(0xFF16243B) else Color(0xFF121824),
-                        label = "panel_option_bg"
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(containerColor)
-                            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-                            .clickable {
-                                if (currentQuestion.isMultiSelect) {
-                                    selectedOptions[currentKey] = if (isChecked) {
-                                        selectedForCurrent - optionId
-                                    } else {
-                                        selectedForCurrent + optionId
-                                    }
-                                } else {
-                                    selectedOptions[currentKey] = setOf(optionId)
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (currentQuestion.isMultiSelect) {
-                            Checkbox(
-                                checked = isChecked,
-                                onCheckedChange = null,
-                                colors = CheckboxDefaults.colors(
-                                    checkedColor = Color(0xFF3B82F6),
-                                    uncheckedColor = Color(0xFF64748B),
-                                    checkmarkColor = Color.White
-                                )
-                            )
-                        } else {
-                            RadioButton(
-                                selected = isChecked,
-                                onClick = null,
-                                colors = RadioButtonDefaults.colors(
-                                    selectedColor = Color(0xFF3B82F6),
-                                    unselectedColor = Color(0xFF64748B)
-                                )
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = optionDisplayText,
-                                fontSize = 14.sp,
-                                fontWeight = if (isChecked) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (isChecked) Color.White else Color(0xFFE2E8F0)
-                            )
-                            if (opt.description.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = opt.description,
-                                    fontSize = 11.5.sp,
-                                    color = Color(0xFF94A3B8)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = customForCurrent,
-                    onValueChange = { customAnswers[currentKey] = it },
-                    placeholder = {
-                        Text(
-                            text = "Or type your own answer...",
-                            fontSize = 12.5.sp,
-                            color = Color(0xFF64748B)
-                        )
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = Color(0xFF3B82F6),
-                        unfocusedBorderColor = Color(0xFF232C3D),
-                        focusedContainerColor = Color(0xFF121824),
-                        unfocusedContainerColor = Color(0xFF121824)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
+                OptionRow(
+                    index = optIndex + 1,
+                    label = option.label,
+                    description = option.description,
+                    isSelected = isSelected,
+                    isMultiSelect = question.isMultiSelect,
+                    onClick = { onOptionToggled(option.id) }
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            // Always render "Other (write your answer)" option
+            val otherIndex = question.options.size + 1
+            OptionRow(
+                index = otherIndex,
+                label = L.components.choiceQuestionnaireCard.otherWriteYourAnswer,
+                description = null,
+                isSelected = isOtherChecked,
+                isMultiSelect = question.isMultiSelect,
+                onClick = onOtherToggled
+            )
 
-            // Footer action row: Skip all (left) + Back / Skip question / Next / Submit (right)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            // Inline text field revealed when "Other" is checked
+            AnimatedVisibility(
+                visible = isOtherChecked,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
             ) {
-                TextButton(
-                    onClick = { onSkip(toolCall) },
+                Column(
                     modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .minimumInteractiveComponentSize()
-                        .testTag("questionnaire_skip_all_button")
+                        .fillMaxWidth()
+                        .padding(start = 28.dp, top = 4.dp, bottom = 4.dp)
                 ) {
-                    Text(
-                        text = "Skip all",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = Color(0xFF94A3B8)
+                    OutlinedTextField(
+                        value = customText,
+                        onValueChange = onCustomTextChanged,
+                        placeholder = {
+                            Text(
+                                text = L.components.choiceQuestionnaireCard.typeYourCustomAnswerHere,
+                                fontSize = 12.sp,
+                                color = com.jarvisai.assistant.theme.AppColors.textSecondary
+                            )
+                        },
+                        textStyle = androidx.compose.ui.text.TextStyle(
+                            fontSize = 12.5.sp,
+                            color = com.jarvisai.assistant.theme.AppColors.onBackground
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                        maxLines = 3,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = ClaudeTerracotta,
+                            unfocusedBorderColor = com.jarvisai.assistant.theme.AppColors.border,
+                            focusedContainerColor = com.jarvisai.assistant.theme.AppColors.fill,
+                            unfocusedContainerColor = com.jarvisai.assistant.theme.AppColors.fill
+                        )
                     )
                 }
+            }
+        }
+    }
+}
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (safeIndex > 0) {
-                        OutlinedButton(
-                            onClick = { currentIndex = (safeIndex - 1).coerceAtLeast(0) },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, Color(0xFF2E3A4F)),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .minimumInteractiveComponentSize()
-                        ) {
-                            Text(
-                                text = "Back",
-                                color = Color(0xFFCBD5E1),
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
+@Composable
+private fun OptionRow(
+    index: Int,
+    label: String,
+    description: String?,
+    isSelected: Boolean,
+    isMultiSelect: Boolean,
+    onClick: () -> Unit
+) {
+    val bgColor = if (isSelected) com.jarvisai.assistant.theme.AppColors.fill else com.jarvisai.assistant.theme.AppColors.card
+    val borderColor = if (isSelected) ClaudeTerracotta.copy(alpha = 0.8f) else com.jarvisai.assistant.theme.AppColors.border
 
-                    val primaryLabel = when {
-                        !isLastQuestion && !hasAnswerForCurrent -> "Skip question"
-                        !isLastQuestion && hasAnswerForCurrent -> "Next"
-                        isLastQuestion && (hasAnswerForCurrent || anyAnswered) -> "Submit"
-                        else -> "Skip question"
-                    }
-                    val primaryTag = when {
-                        primaryLabel == "Submit" -> "questionnaire_submit_button"
-                        primaryLabel == "Skip question" -> "questionnaire_skip_button"
-                        else -> "questionnaire_next_button"
-                    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            // checkbox / radio for TalkBack ("Checked" / "Selected"); same tap and ripple as clickable
+            .then(
+                if (isMultiSelect) Modifier.toggleable(value = isSelected, role = Role.Checkbox, onValueChange = { onClick() })
+                else Modifier.selectable(selected = isSelected, role = Role.RadioButton, onClick = onClick)
+            ),
+        shape = RoundedCornerShape(8.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Number Box [ 1 ], [ 2 ], etc. matching screenshot
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = if (isSelected) ClaudeTerracotta else com.jarvisai.assistant.theme.AppColors.fill,
+                modifier = Modifier.size(20.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "$index",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isSelected) Color.White else com.jarvisai.assistant.theme.AppColors.onBackground
+                    )
+                }
+            }
 
-                    Button(
-                        onClick = {
-                            if (!isLastQuestion) {
-                                currentIndex = (safeIndex + 1).coerceAtMost(questions.lastIndex)
-                            } else if (hasAnswerForCurrent || anyAnswered) {
-                                dispatchAllResponses()
-                            } else {
-                                onSkip(toolCall)
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = Color(0xFF3B82F6),
-                            contentColor = Color.White
-                        ),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .minimumInteractiveComponentSize()
-                            .testTag(primaryTag)
-                    ) {
-                        Text(
-                            text = primaryLabel,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+            Spacer(modifier = Modifier.width(10.dp))
+
+            // Option Label
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isSelected) com.jarvisai.assistant.theme.AppColors.onBackground else com.jarvisai.assistant.theme.AppColors.onBackground
+                )
+                if (!description.isNullOrBlank()) {
+                    Text(
+                        text = description,
+                        fontSize = 10.5.sp,
+                        color = com.jarvisai.assistant.theme.AppColors.textSecondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            // Checkbox / Radio indicator
+            Box(
+                modifier = Modifier
+                    .size(16.dp)
+                    .clip(if (isMultiSelect) RoundedCornerShape(4.dp) else CircleShape)
+                    .background(if (isSelected) ClaudeTerracotta else Color.Transparent)
+                    .border(
+                        1.2.dp,
+                        if (isSelected) ClaudeTerracotta else com.jarvisai.assistant.theme.AppColors.textSecondary,
+                        if (isMultiSelect) RoundedCornerShape(4.dp) else CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal fun formatSelectionsSummary(
+    questionnaire: ChoiceQuestionnaire,
+    selectedOptions: Map<String, Set<String>>,
+    otherSelected: Map<String, Boolean>,
+    customAnswers: Map<String, String>
+): String {
+    val builder = StringBuilder()
+    builder.append("[User Clarification & Preferences]:\n")
+
+    questionnaire.questions.forEach { q ->
+        val selectedIds = selectedOptions[q.id] ?: emptySet()
+        val selectedOpts = q.options.filter { selectedIds.contains(it.id) || selectedIds.contains(it.label) }
+        val optLabels = selectedOpts.map { it.label }.toMutableList()
+
+        if (otherSelected[q.id] == true) {
+            val customText = customAnswers[q.id]?.trim()
+            if (!customText.isNullOrBlank()) {
+                optLabels.add("Other: \"$customText\"")
+            } else {
+                optLabels.add(L.components.choiceQuestionnaireCard.other)
+            }
+        }
+
+        if (optLabels.isNotEmpty()) {
+            builder.append("• ${q.prompt}: ${optLabels.joinToString(", ")}\n")
+        }
+    }
+
+    return builder.toString().trim()
+}
+
+private data class QuestionAnswerSummary(
+    val question: String,
+    val answer: String
+)
+
+/** Claude Code's and OpenCode's answer text: `User has answered your questions: "Q1"="A1", "Q2"="A2". You can now…` */
+private val QA_PAIR = Regex(""""((?:[^"\\]|\\.)*)"="((?:[^"\\]|\\.)*)"""")
+
+private fun parseAnswerSummary(output: String, questionnaire: ChoiceQuestionnaire?): List<QuestionAnswerSummary> {
+    if (output.isBlank() && questionnaire == null) return emptyList()
+
+    // 0. the one-line "Q"="A" form: each question gets its own answer (not the whole line, questions and all)
+    val qaPairs = QA_PAIR.findAll(output).map { m ->
+        fun unq(s: String) = s.replace(Regex("""\\(.)"""), "$1").trim()
+        QuestionAnswerSummary(unq(m.groupValues[1]), unq(m.groupValues[2]))
+    }.toList()
+    if (qaPairs.isNotEmpty()) {
+        fun norm(s: String) = s.lowercase().replace(Regex("\\s+"), " ").trim()
+        val out = mutableListOf<QuestionAnswerSummary>()
+        val known = questionnaire?.questions.orEmpty()
+        for (q in known) {
+            val hit = qaPairs.firstOrNull { norm(it.question) == norm(q.prompt) }
+            out += QuestionAnswerSummary(q.prompt.trim(), hit?.answer?.ifBlank { L.common.selected } ?: L.components.choiceQuestionnaireCard.skipped)
+        }
+        // answers to questions the card does not know (an edited question) are still shown
+        for (p in qaPairs) if (known.none { norm(it.prompt) == norm(p.question) }) out += p
+        return out
+    }
+
+    val results = mutableListOf<QuestionAnswerSummary>()
+    val cleanOutput = output
+        .replace("[User Clarification & Preferences]:", "")
+        .trim()
+
+    // 1. If questionnaire is known, match answers for each question
+    if (questionnaire != null && questionnaire.questions.isNotEmpty()) {
+        val lines = cleanOutput.lines().map { it.trim().removePrefix("•").trim() }.filter { it.isNotBlank() }
+
+        for (q in questionnaire.questions) {
+            val promptClean = q.prompt.trim()
+            val matchingLine = lines.find { line ->
+                line.startsWith(promptClean, ignoreCase = true) || line.contains(promptClean, ignoreCase = true)
+            }
+            if (matchingLine != null) {
+                val ansPart = matchingLine.substringAfter(":").trim()
+                results.add(QuestionAnswerSummary(promptClean, ansPart.ifEmpty { L.common.selected }))
+            } else {
+                val idx = cleanOutput.indexOf(promptClean, ignoreCase = true)
+                if (idx >= 0) {
+                    val after = cleanOutput.substring(idx + promptClean.length).trimStart()
+                    val afterColon = if (after.startsWith(":")) after.substring(1).trimStart() else after
+                    val ans = afterColon.lines().firstOrNull()?.trim() ?: ""
+                    results.add(QuestionAnswerSummary(promptClean, ans.ifEmpty { L.common.selected }))
+                }
+            }
+        }
+    }
+
+    // 2. If nothing matched or no questionnaire, parse by lines containing ':' or '•'
+    if (results.isEmpty()) {
+        val lines = cleanOutput.lines().map { it.trim().removePrefix("•").trim() }.filter { it.isNotBlank() }
+        for (line in lines) {
+            if (line.contains(":")) {
+                val q = line.substringBefore(":").trim()
+                val a = line.substringAfter(":").trim()
+                if (q.isNotBlank() && a.isNotBlank()) {
+                    results.add(QuestionAnswerSummary(q, a))
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: single entry
+    if (results.isEmpty()) {
+        results.add(
+            QuestionAnswerSummary(
+                question = questionnaire?.questions?.firstOrNull()?.prompt ?: questionnaire?.title ?: L.components.choiceQuestionnaireCard.preferences,
+                answer = output.ifBlank { L.components.choiceQuestionnaireCard.answerSubmitted }
+            )
+        )
+    }
+
+    return results
+}
+
+
+/** Compact in-chat state of a question answered through the docked panel. */
+@Composable
+private fun QuestionPanelStatusRow(toolCall: ToolCall, questionnaire: ChoiceQuestionnaire, modifier: Modifier) {
+    val waiting = toolCall.status == "AWAITING_CHOICE"
+    val (title, tint) = when {
+        waiting -> L.components.choiceQuestionnaireCard.waitingForYourAnswer to ClaudeTerracotta
+        toolCall.status == "RUNNING" -> L.components.choiceQuestionnaireCard.answerSent to QuotaGreen
+        else -> L.components.choiceQuestionnaireCard.questionDismissed to MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+    }
+    Surface(
+        modifier = modifier.fillMaxWidth().padding(vertical = 4.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = tint.copy(alpha = 0.06f),
+        border = BorderStroke(1.dp, tint.copy(alpha = 0.3f))
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.Top) {
+            Icon(
+                if (waiting) Icons.AutoMirrored.Outlined.HelpOutline else Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(17.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                questionnaire.questions.take(3).forEach { q ->
+                    Text(
+                        "• ${q.prompt}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
+                }
+                if (questionnaire.questions.size > 3) {
+                    Text("+${questionnaire.questions.size - 3} more", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                }
+                if (waiting) {
+                    Text(L.components.choiceQuestionnaireCard.answerInThePanelAboveThe, fontSize = 11.5.sp, color = tint, modifier = Modifier.padding(top = 4.dp))
                 }
             }
         }

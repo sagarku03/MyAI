@@ -34,6 +34,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * The capture VPN: only the chosen apps go through it (addAllowedApplication), so the rest of the phone and AntiGem
  * itself (agents, the engine's own connections) stay outside. The tunnel goes to the engine ([NetcapManager.sendTun]).
+ * In root mode ([NetcapRootCapture], "Root (no VPN)") it runs as a plain foreground service without a tunnel: it keeps
+ * the app alive and shows the notification, while iptables sends the apps to the engine.
  */
 class NetcapVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -41,6 +43,10 @@ class NetcapVpnService : VpnService() {
     private var apps: List<String> = emptyList()
     private var statsJob: Job? = null
     private var netCallback: ConnectivityManager.NetworkCallback? = null
+    /** This capture is root mode (no tunnel). */
+    private var rootMode = false
+    /** Root capture rules are in place (they must be removed when the capture ends). */
+    private var rootActive = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -61,16 +67,33 @@ class NetcapVpnService : VpnService() {
             }
             ACTION_START -> {
                 val list = intent.getStringArrayListExtra(EXTRA_APPS).orEmpty()
+                val root = intent.getBooleanExtra(EXTRA_ROOT, false)
+                rootMode = root
                 startForeground(NOTIF_ID, notification(list, 0))
-                scope.launch { begin(list) }
+                scope.launch { begin(list, root) }
             }
         }
         return START_NOT_STICKY
     }
 
-    private suspend fun begin(list: List<String>) {
+    private suspend fun begin(list: List<String>, root: Boolean) {
         NetcapManager.init(applicationContext)
-        val result = runCatching {
+        val result = if (root) runCatching {
+            // no tunnel: a VPN capture that still runs ends first; then iptables sends the apps to the engine
+            if (tunnel != null) {
+                closeTunnel()
+                NetcapManager.tunStopped()
+            }
+            NetcapRootCapture.start(applicationContext, list).getOrThrow()
+            rootActive = true
+            apps = list
+            NetcapManager.rootStarted(list)
+        } else runCatching {
+            if (rootActive) { // a root capture that still runs ends first
+                rootActive = false
+                NetcapRootCapture.stop(applicationContext)
+                NetcapManager.rootStopped()
+            }
             closeTunnel()
             val b = Builder()
                 .setSession(L.netcap.service.channel)
@@ -156,6 +179,10 @@ class NetcapVpnService : VpnService() {
 
     override fun onDestroy() {
         closeTunnel()
+        if (rootActive) { // ended without shutdown(): the rules must still go
+            rootActive = false
+            NetcapRootCapture.stopAsync(applicationContext) { NetcapManager.rootStopped() }
+        }
         netCallback?.let { cb -> runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) } }
         netCallback = null
         scope.cancel()
@@ -172,6 +199,11 @@ class NetcapVpnService : VpnService() {
         statsJob?.cancel()
         closeTunnel()
         NetcapManager.tunStopped()
+        if (rootActive) {
+            // the rules go first; the engine's ports stay open (passing traffic unrecorded) until they are gone
+            rootActive = false
+            NetcapRootCapture.stopAsync(applicationContext) { NetcapManager.rootStopped() }
+        }
         running = false
         pendingStart?.complete(Result.failure(IllegalStateException(L.netcap.service.vpnDenied)))
         pendingStart = null
@@ -188,12 +220,11 @@ class NetcapVpnService : VpnService() {
         }
         val stop = PendingIntent.getService(this, 1, Intent(this, NetcapVpnService::class.java).setAction(ACTION_STOP), pendingFlags())
         val pause = PendingIntent.getService(this, 2, Intent(this, NetcapVpnService::class.java).setAction(ACTION_PAUSE), pendingFlags())
-        // a tap opens the Network page
-        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(com.jarvisai.assistant.ui.netcap.NetFloating.EXTRA_OPEN, true), pendingFlags())
+        // a tap opens the Network page (in the main app, or the Interceptor window when that was used last)
+        val open = PendingIntent.getActivity(this, 0, com.jarvisai.assistant.ui.netcap.NetFloating.openIntent(this), pendingFlags())
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(if (paused) L.netcap.ui.notifPaused else L.netcap.service.capturing)
+            .setContentTitle(if (paused) L.netcap.ui.notifPaused else if (rootMode) L.netcap.service.capturingRoot else L.netcap.service.capturing)
             .setContentText(L.netcap.service.status(list.joinToString(", ").ifEmpty { "…" }, flows))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -210,10 +241,11 @@ class NetcapVpnService : VpnService() {
         // the tunnel never leaves the phone, so a big MTU is safe: fewer, larger packets between the apps and the
         // engine (every packet written to the tunnel costs a pass through the kernel's network stack)
         private const val MTU = 9000
-        const val ACTION_START = "com.jarvisai.assistant.netcap.START"
-        const val ACTION_STOP = "com.jarvisai.assistant.netcap.STOP"
-        const val ACTION_PAUSE = "com.jarvisai.assistant.netcap.PAUSE"
+        const val ACTION_START = "ai.agentra.netcap.START"
+        const val ACTION_STOP = "ai.agentra.netcap.STOP"
+        const val ACTION_PAUSE = "ai.agentra.netcap.PAUSE"
         const val EXTRA_APPS = "apps"
+        const val EXTRA_ROOT = "root"
 
         @Volatile var running = false
             private set
@@ -226,7 +258,16 @@ class NetcapVpnService : VpnService() {
             if (!NetcapManager.ensureStarted(context)) {
                 return Result.failure(IllegalStateException(NetcapManager.state.value.error ?: "the engine did not start"))
             }
-            if (VpnService.prepare(context) != null && !NetcapConsentActivity.ask(context)) {
+            // the root certificate is gone after a reboot: put it back first when the user asked for that (a failure
+            // doesn't stop the capture; HTTPS then shows as not decrypted)
+            if (NetcapManager.Prefs.certAuto(context) && NetcapCert.trust(context) in
+                setOf(NetcapCert.Trust.NONE, NetcapCert.Trust.USER)) {
+                NetcapCert.install(context).onFailure { Log.w(TAG, "automatic certificate install failed: ${it.message}") }
+            }
+            // root mode (Settings → Network Interceptor → Capture method): no VPN, so no VPN permission
+            val root = NetcapRootCapture.mode(context) == NetcapRootCapture.Mode.ROOT
+            if (root) runCatching { NetcapRootCapture.groups(context, apps) }.onFailure { return Result.failure(it) }
+            if (!root && VpnService.prepare(context) != null && !NetcapConsentActivity.ask(context)) {
                 return Result.failure(IllegalStateException(L.netcap.service.vpnDenied))
             }
             val d = CompletableDeferred<Result<Unit>>()
@@ -234,10 +275,25 @@ class NetcapVpnService : VpnService() {
             pendingStart = d
             running = true
             ContextCompat.startForegroundService(context,
-                Intent(context, NetcapVpnService::class.java).setAction(ACTION_START).putStringArrayListExtra(EXTRA_APPS, ArrayList(apps)))
-            val r = withTimeoutOrNull(30_000) { d.await() } ?: Result.failure(IllegalStateException("the VPN did not start in 30 s"))
+                Intent(context, NetcapVpnService::class.java).setAction(ACTION_START).putStringArrayListExtra(EXTRA_APPS, ArrayList(apps))
+                    .putExtra(EXTRA_ROOT, root))
+            // root: the root prompt may wait for the user (30 s), then the script runs
+            val r = withTimeoutOrNull(if (root) 150_000 else 30_000) { d.await() }
+                ?: Result.failure(IllegalStateException(if (root) "the root capture did not start in 150 s" else "the VPN did not start in 30 s"))
             if (r.isSuccess) NetcapManager.Prefs.setLastApps(context, apps)
             return r
+        }
+
+        private val restartScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+        /** The app picker was left with other apps while capturing: one restart with [apps], a toast says how it went. */
+        fun restartWith(context: Context, apps: List<String>) {
+            restartScope.launch {
+                val r = startCapture(context, apps)
+                com.jarvisai.assistant.ui.components.AppToastHelper.showToast(
+                    r.exceptionOrNull()?.let { it.message ?: it.toString() } ?: L.netcap.ui.captureRestarted(apps.size)
+                )
+            }
         }
 
         /** Stops the capture; when the VPN already stopped, makes sure nothing still says it runs. */

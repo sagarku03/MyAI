@@ -13,6 +13,11 @@ object AppIntentKey {
     private const val PREF_FILE = "app_intent_key"
     private const val KEY = "k"
     private const val EXTRA = "agentra.intent_key"
+    const val EXTRA_SIG = "ai.agentra.extra.SIG"
+    const val JARVIS_TALK = "jarvis-talk"
+    const val VOICE_CALL = "voice-call"
+    const val OPEN_OWN_URI = "open-own-uri"
+    fun miniAppNotification(appId: String, tag: String, action: String) = "miniapp-notif:$appId:$tag:$action"
     private const val BYTES = 16
 
     @Volatile
@@ -34,11 +39,35 @@ object AppIntentKey {
         }
     }
 
+    fun rotate(context: Context) {
+        synchronized(lock) {
+            val raw = ByteArray(BYTES).also { SecureRandom().nextBytes(it) }
+            val next = raw.joinToString("") { "%02x".format(it) }
+            context.applicationContext.getSharedPreferences(PREF_FILE, Context.MODE_PRIVATE)
+                .edit().putString(KEY, next).commit()
+            cached = next
+        }
+    }
+
+    fun signature(context: Context, purpose: String): String {
+        val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+        mac.init(javax.crypto.spec.SecretKeySpec(token(context).toByteArray(), "HmacSHA256"))
+        return mac.doFinal(purpose.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
     fun sign(context: Context, intent: Intent): Intent = intent.putExtra(EXTRA, token(context))
+
+    fun sign(context: Context, intent: Intent, purpose: String): Intent =
+        intent.putExtra(EXTRA_SIG, signature(context, purpose))
 
     fun verify(context: Context, intent: Intent?): Boolean {
         val given = intent?.getStringExtra(EXTRA) ?: return false
         return constantTimeEquals(given, token(context))
+    }
+
+    fun isTrusted(context: Context, intent: Intent?, purpose: String): Boolean {
+        val given = intent?.getStringExtra(EXTRA_SIG) ?: return false
+        return java.security.MessageDigest.isEqual(given.toByteArray(), signature(context, purpose).toByteArray())
     }
 
     private fun constantTimeEquals(a: String, b: String): Boolean {

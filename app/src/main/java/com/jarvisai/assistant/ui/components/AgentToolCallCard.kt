@@ -1,26 +1,29 @@
 package com.jarvisai.assistant.ui.components
 
+import com.jarvisai.assistant.data.clipboard.SafeClipboard
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.*
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Code
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.outlined.Build
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Functions
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,505 +31,625 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jarvisai.assistant.agent.agy.CloudPreviewServer
-import com.jarvisai.assistant.data.remote.JarvisHubConfig
-import com.jarvisai.assistant.model.ToolCall
-import com.jarvisai.assistant.model.ToolCallStatus
-import com.jarvisai.assistant.terminal.WorkspaceSyncManager
-import org.json.JSONObject
-import java.io.File
-import java.util.Locale
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.jarvisai.assistant.data.remote.HubMediaResolver
+import com.jarvisai.assistant.data.remote.dto.AskQuestionResponseItemDto
+import com.jarvisai.assistant.domain.model.ToolCall
+import com.jarvisai.assistant.domain.model.ToolType
+import com.jarvisai.assistant.theme.*
+import com.jarvisai.assistant.i18n.L
 
+private val IMAGE_FILE_REGEX = Regex(".*\\.(png|jpe?g|webp|gif)(\\?.*)?$", RegexOption.IGNORE_CASE)
+
+/**
+ * Clean, professional inline tool call component matching Cursor & Claude developer UI.
+ * Rendered without heavy bordered boxes — features an animated frontend chevron (->), status icon,
+ * concise action description, and smoothly expandable terminal stdout output.
+ */
 @Composable
 fun AgentToolCallCard(
     toolCall: ToolCall,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onApprove: ((ToolCall) -> Unit)? = null,
+    onReject: ((ToolCall) -> Unit)? = null,
+    onTerminate: ((ToolCall) -> Unit)? = null,
+    onSubmitChoices: ((ToolCall, List<AskQuestionResponseItemDto>, String) -> Unit)? = null,
+    onSkipChoices: ((ToolCall, List<AskQuestionResponseItemDto>) -> Unit)? = null
 ) {
-    var isExpanded by remember(toolCall.id) { mutableStateOf(false) }
-    val clipboardManager = LocalClipboardManager.current
-    val context = LocalContext.current
-
-    val isRunning = toolCall.status == ToolCallStatus.RUNNING
-    val isFailed = toolCall.status == ToolCallStatus.FAILED || (toolCall.exitCode != null && toolCall.exitCode != 0)
-
-    LaunchedEffect(isRunning) {
-        if (!isRunning) {
-            isExpanded = false
-        }
-    }
-
-    val statusColor = when {
-        isRunning -> Color(0xFF38BDF8) // Pulsing Sky Cyan while executing
-        isFailed -> Color(0xFFEF4444)  // Red on failure
-        else -> Color(0xFF22C55E)      // AntiGem Emerald Green
-    }
-
-    val runningAlpha = if (isRunning) {
-        val infiniteTransition = rememberInfiniteTransition(label = "tool_pulse")
-        val animated by infiniteTransition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 1.0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(700, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "tool_pulse_alpha"
+    val isChoice = toolCall.toolType == ToolType.ASK_CHOICE
+    if (isChoice) {
+        ChoiceQuestionnaireCard(
+            toolCall = toolCall,
+            onSubmit = { responses, summary -> onSubmitChoices?.invoke(toolCall, responses, summary) },
+            onSkip = { responses -> onSkipChoices?.invoke(toolCall, responses) },
+            onCancel = { onReject?.invoke(toolCall) },
+            modifier = modifier
         )
-        animated
-    } else {
-        1f
+        return
     }
 
-    val normalizedTool = toolCall.name.lowercase().trim()
-    val isFileWriteOrEdit = normalizedTool in setOf(
-        "write_to_file", "write_file", "edit_file", "replace_file_content",
-        "multi_replace_file_content", "code_action", "open_file_in_ide"
-    )
-    val isReadTool = normalizedTool in setOf(
-        "read_file", "view_file", "view_file_outline", "view_code_item", "ast_outline"
-    )
+    val context = LocalContext.current
+    val isExpanded = ToolCallExpansionCache.isExpanded(toolCall, default = false)
 
-    val extractedFilePath = remember(toolCall.command, toolCall.args, toolCall.output) {
-        extractTargetFilePath(toolCall)
-    }
-    val cleanDisplayCommand = remember(toolCall.name, toolCall.command, toolCall.args) {
-        extractCleanCommandSummary(toolCall)
-    }
-    val readLineRangeSuffix = remember(isReadTool, toolCall.args, toolCall.command) {
-        if (isReadTool) extractLineRangeSuffix(toolCall) else null
-    }
+    val isSearch = toolCall.toolType == ToolType.SEARCH_WEB
+    val isReader = toolCall.toolType == ToolType.READ_URL
+    val isMath = toolCall.toolType == ToolType.MATH
+    val isViewFile = toolCall.toolType == ToolType.VIEW_FILE
+    val isEditFile = toolCall.toolType == ToolType.EDIT_FILE
+    val isListDir = toolCall.toolType == ToolType.LIST_DIR
+    val isFind = toolCall.toolType == ToolType.FIND
+    val isGrep = toolCall.toolType == ToolType.GREP_SEARCH
+    val isGenImg = toolCall.toolType == ToolType.GENERATE_IMAGE
+    val isMcp = toolCall.toolType == ToolType.MCP
+    val isBash = toolCall.toolType == ToolType.BASH
+    val isSystemNotice = toolCall.toolType == ToolType.SYSTEM_NOTIFICATION || toolCall.name == "system_notice"
 
-    val actionLabel = when {
-        normalizedTool in setOf("bash", "run_command", "shell", "terminal_exec", "shell_exec") -> if (isRunning) "Running bash" else "Ran bash"
-        normalizedTool == "command_status" -> if (isRunning) "Checking status" else "Command status"
-        normalizedTool in setOf("read_file", "view_file", "view_file_outline", "view_code_item", "ast_outline") ->
-            if (isRunning) "Reading file" else "Read file"
-        normalizedTool in setOf("write_to_file", "write_file") -> if (isRunning) "Writing file" else "Wrote file"
-        normalizedTool in setOf("edit_file", "replace_file_content", "multi_replace_file_content", "code_action", "file_change") ->
-            if (isRunning) "Editing file" else "Edited file"
-        normalizedTool in setOf("list_dir", "list_directory", "find_by_name", "find") -> if (isRunning) "Listing" else "Listed"
-        normalizedTool in setOf("grep_search", "search", "code_search") -> if (isRunning) "Searching" else "Searched"
-        normalizedTool in setOf("web_search", "search_web", "read_url_content", "read_url") -> if (isRunning) "Fetching web" else "Fetched web"
-        normalizedTool in setOf("define_subagent", "invoke_subagent", "subagent") -> if (isRunning) "Running subagent" else "Subagent"
-        normalizedTool in setOf("system", "notify_user", "task_boundary", "checkpoint") -> "System:"
-        normalizedTool.startsWith("mcp_") -> normalizedTool.removePrefix("mcp_").replace('_', ' ')
-        else -> normalizedTool.removePrefix("cactus:").replace('_', ' ').replaceFirstChar { it.uppercase() }
+    val isImageOutput = remember(toolCall.output, isGenImg) {
+        isGenImg || toolCall.output.startsWith("data:image/") ||
+        (toolCall.output.startsWith("file://") && toolCall.output.matches(IMAGE_FILE_REGEX))
     }
 
-    val actionIcon: ImageVector = when {
-        normalizedTool in setOf("bash", "run_command", "shell", "terminal_exec", "shell_exec", "command_status") -> Icons.Outlined.Terminal
-        normalizedTool in setOf("read_file", "view_file", "view_file_outline", "view_code_item", "ast_outline") -> Icons.Outlined.Description
-        normalizedTool in setOf("write_to_file", "write_file", "edit_file", "replace_file_content", "multi_replace_file_content", "code_action", "file_change", "open_file_in_ide") -> Icons.Outlined.Edit
-        normalizedTool in setOf("list_dir", "list_directory", "find_by_name", "find") -> Icons.Outlined.FolderOpen
-        normalizedTool in setOf("grep_search", "search", "code_search") -> Icons.Outlined.Search
-        normalizedTool in setOf("web_search", "search_web", "read_url_content", "read_url") -> Icons.Outlined.Public
-        normalizedTool in setOf("system", "notify_user", "task_boundary", "checkpoint", "subagent", "define_subagent", "invoke_subagent") -> Icons.Outlined.Notifications
-        else -> Icons.Outlined.Build
+    var resolvedImageUri by remember(toolCall.output) {
+        mutableStateOf(if (isImageOutput && toolCall.output.isNotBlank()) HubMediaResolver.getResolvedUriSync(context, toolCall.output) else "")
     }
+    var isResolvingImage by remember(toolCall.output) {
+        mutableStateOf(isImageOutput && toolCall.output.isNotBlank() && !HubMediaResolver.isLocalOrCached(context, toolCall.output))
+    }
+    var showFullScreenViewer by remember { mutableStateOf(false) }
+    var showFullOutput by remember { mutableStateOf(false) }
 
-    val summaryPreview = remember(extractedFilePath, cleanDisplayCommand, readLineRangeSuffix, normalizedTool) {
-        val base = when {
-            normalizedTool in setOf("bash", "run_command", "shell", "terminal_exec", "system", "notify_user") ->
-                cleanDisplayCommand
-            extractedFilePath != null -> File(extractedFilePath).name.ifBlank { extractedFilePath }
-            else -> cleanDisplayCommand
-        }.replace('\n', ' ').trim()
-        if (!readLineRangeSuffix.isNullOrBlank() && !base.contains("(lines ")) {
-            "$base $readLineRangeSuffix"
-        } else {
-            base
+    LaunchedEffect(toolCall.output, isImageOutput) {
+        if (isImageOutput && toolCall.output.isNotBlank()) {
+            if (!HubMediaResolver.isLocalOrCached(context, toolCall.output)) {
+                isResolvingImage = true
+                val res = HubMediaResolver.resolveMediaUri(context, toolCall.output)
+                if (res.isNotBlank()) resolvedImageUri = res
+                isResolvingImage = false
+            } else {
+                resolvedImageUri = HubMediaResolver.getResolvedUriSync(context, toolCall.output)
+                isResolvingImage = false
+            }
         }
     }
 
-    val formattedDuration = remember(toolCall.durationMs) {
-        formatAntiGemToolDuration(toolCall.durationMs)
+    val isPendingApproval = toolCall.status == "PENDING_APPROVAL"
+    val isRunning = toolCall.status == "RUNNING"
+    val isTerminated = toolCall.status == "TERMINATED"
+    val isRejected = toolCall.status == "REJECTED"
+    val isSuccess = toolCall.status == "SUCCESS" || (toolCall.status != "FAILED" && !isTerminated && !isRejected && !isPendingApproval && toolCall.exitCode == 0)
+    val isFailed = toolCall.status == "FAILED" || (toolCall.exitCode != null && toolCall.exitCode != 0 && !isTerminated && !isRejected)
+
+    val actionPrefix = when {
+        isPendingApproval && isMcp -> L.components.agentToolCallCard.approveMcp
+        isPendingApproval -> L.components.agentToolCallCard.approveCommand
+        isRunning && isSearch -> L.components.agentToolCallCard.searchingWeb
+        isRunning && isReader -> L.components.agentToolCallCard.fetchingPage
+        isRunning && isMath -> L.components.agentToolCallCard.evaluatingMath
+        isRunning && isViewFile -> L.components.agentToolCallCard.readingFile
+        isRunning && isEditFile -> L.components.agentToolCallCard.editingFile
+        isRunning && isListDir -> L.components.agentToolCallCard.listingDirectory
+        isRunning && (isFind || isGrep) -> L.components.agentToolCallCard.searchingCode
+        isRunning && isGenImg -> L.components.agentToolCallCard.generatingImage
+        isRunning && isMcp -> L.components.agentToolCallCard.executingMcpTool
+        isRunning && isSystemNotice -> L.components.agentToolCallCard.systemEvent
+        isRunning -> L.components.agentToolCallCard.executingInTermux
+
+        isSuccess && isSystemNotice -> L.components.agentToolCallCard.system
+        isSuccess && isSearch -> L.components.agentToolCallCard.webSearch
+        isSuccess && isReader -> L.components.agentToolCallCard.readPage
+        isSuccess && isMath -> L.components.agentToolCallCard.mathEvaluated
+        isSuccess && isViewFile -> L.components.agentToolCallCard.readFile
+        isSuccess && isEditFile -> L.components.agentToolCallCard.editedFile
+        isSuccess && isListDir -> L.components.agentToolCallCard.listedDirectory
+        isSuccess && (isFind || isGrep) -> L.components.agentToolCallCard.searchedCode
+        isSuccess && isGenImg -> L.components.agentToolCallCard.generatedImage
+        isSuccess && isMcp -> L.components.agentToolCallCard.mcpTool
+        isSuccess -> L.components.agentToolCallCard.ranBash
+
+        isTerminated -> L.components.agentToolCallCard.stopped
+        isRejected -> L.components.agentToolCallCard.rejected
+        isFailed -> L.components.agentToolCallCard.failed
+        else -> L.components.agentToolCallCard.tool
+    }
+
+    val actionColor = when {
+        isPendingApproval -> com.jarvisai.assistant.theme.AppColors.warning
+        isRunning -> ClaudeTerracotta
+        isSuccess -> MaterialTheme.colorScheme.onSurface
+        isTerminated || isFailed -> com.jarvisai.assistant.theme.AppColors.danger
+        isRejected -> Color.Gray
+        else -> MaterialTheme.colorScheme.onSurface
     }
 
     val rotation by animateFloatAsState(
         targetValue = if (isExpanded) 90f else 0f,
-        animationSpec = tween(160),
-        label = "tool_chevron"
+        animationSpec = tween(durationMillis = 180),
+        label = "tool_chevron_rotation"
     )
 
-    // AntiGem-style completely borderless & boxless compact timeline row
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 1.dp)
+            .padding(vertical = 2.dp)
     ) {
+        // Flat, borderless single-line Header Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
-                .clickable { isExpanded = !isExpanded }
-                .padding(horizontal = 2.dp, vertical = 5.dp)
-                .testTag("tool_call_row_${toolCall.id}"),
+                // TalkBack: "Expanded" / "Collapsed", and "double-tap to expand / collapse"
+                .semantics { stateDescription = if (isExpanded) L.components.a11y.expanded else L.components.a11y.collapsed }
+                .clickable(onClickLabel = if (isExpanded) L.common.collapse else L.common.expand) { ToolCallExpansionCache.setExpanded(toolCall, !isExpanded) }
+                .padding(horizontal = 4.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            // Frontend Expand Chevron (-> / rotating arrow)
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = if (isExpanded) "Collapse step" else "Expand step",
-                tint = Color(0xFF6B7280),
+                // the row says Expanded / Collapsed
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                 modifier = Modifier
-                    .size(14.dp)
+                    .size(16.dp)
                     .rotate(rotation)
             )
 
-            Spacer(modifier = Modifier.width(5.dp))
+            Spacer(modifier = Modifier.width(4.dp))
 
-            Icon(
-                imageVector = actionIcon,
-                contentDescription = actionLabel,
-                tint = statusColor.copy(alpha = runningAlpha),
-                modifier = Modifier.size(14.dp)
-            )
+            val isTimer = toolCall.command.contains("timer", ignoreCase = true) || toolCall.command.contains("schedule", ignoreCase = true)
+            val toolIcon = when {
+                isSystemNotice -> if (isTimer) Icons.Outlined.Schedule else Icons.Outlined.Notifications
+                isSearch -> Icons.Outlined.Search
+                isReader -> Icons.Outlined.Language
+                isMath -> Icons.Outlined.Functions
+                isViewFile -> Icons.Default.Description
+                isEditFile -> Icons.Default.Edit
+                isListDir -> Icons.Default.Folder
+                isFind || isGrep -> Icons.Default.Search
+                isGenImg -> Icons.Default.Image
+                isMcp -> Icons.Default.Build
+                else -> Icons.Default.Terminal
+            }
+
+            // Tool / State Icon
+            if (isPendingApproval) {
+                Icon(
+                    imageVector = Icons.Default.HourglassEmpty,
+                    contentDescription = L.components.agentToolCallCard.pendingApproval,
+                    tint = com.jarvisai.assistant.theme.AppColors.warning,
+                    modifier = Modifier.size(14.dp)
+                )
+            } else if (isRunning) {
+                Icon(
+                    imageVector = toolIcon,
+                    contentDescription = L.common.running,
+                    tint = ClaudeTerracotta,
+                    modifier = Modifier.size(14.dp)
+                )
+            } else if (isSuccess) {
+                Icon(
+                    imageVector = toolIcon,
+                    contentDescription = null,
+                    tint = QuotaGreen,
+                    modifier = Modifier.size(14.dp)
+                )
+            } else if (isTerminated) {
+                Icon(
+                    imageVector = Icons.Default.Cancel,
+                    contentDescription = L.components.agentToolCallCard.terminated,
+                    tint = com.jarvisai.assistant.theme.AppColors.danger,
+                    modifier = Modifier.size(14.dp)
+                )
+            } else if (isRejected) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = L.components.agentToolCallCard.rejected2,
+                    tint = Color.Gray,
+                    modifier = Modifier.size(14.dp)
+                )
+            } else if (isFailed) {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = L.common.failed,
+                    tint = Color.Red,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
 
             Spacer(modifier = Modifier.width(6.dp))
 
+            // Action Verb
             Text(
-                text = actionLabel,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 12.5.sp,
-                color = if (isRunning) Color(0xFF38BDF8) else Color(0xFFE5E7EB),
-                fontFamily = FontFamily.SansSerif,
-                maxLines = 1
-            )
-
-            Spacer(modifier = Modifier.width(6.dp))
-
-            Text(
-                text = summaryPreview,
+                text = actionPrefix,
                 fontSize = 12.sp,
-                color = Color(0xFF7D8590),
-                fontFamily = if (normalizedTool in setOf("system", "notify_user")) {
-                    FontFamily.SansSerif
-                } else {
-                    FontFamily.Monospace
-                },
+                fontWeight = FontWeight.SemiBold,
+                color = actionColor
+            )
+
+            Spacer(modifier = Modifier.width(6.dp))
+
+            // Command / Target argument
+            Text(
+                text = toolCall.command,
+                fontFamily = if (isBash || isMcp || isViewFile || isEditFile) FontFamily.Monospace else FontFamily.Default,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Normal,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
 
-            if (formattedDuration != null) {
+            // Pristine Circular Terminate (Stop) Button while Running
+            if (isRunning && onTerminate != null && isBash) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(com.jarvisai.assistant.theme.AppColors.danger.copy(alpha = 0.18f))
+                        .clickable(
+                            role = androidx.compose.ui.semantics.Role.Button,
+                            onClick = { onTerminate(toolCall) }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Stop,
+                        contentDescription = L.components.agentToolCallCard.stopCommand,
+                        tint = com.jarvisai.assistant.theme.AppColors.danger,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
                 Spacer(modifier = Modifier.width(6.dp))
+            }
+
+            // Duration
+            if (toolCall.durationMs != null && toolCall.durationMs > 0) {
                 Text(
-                    text = formattedDuration,
-                    fontSize = 11.sp,
-                    color = Color(0xFF6B7280),
-                    fontFamily = FontFamily.SansSerif,
-                    maxLines = 1
+                    text = formatDuration(toolCall.durationMs),
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 )
             }
 
-            if (toolCall.exitCode != null) {
-                Spacer(modifier = Modifier.width(6.dp))
-                val isZero = toolCall.exitCode == 0
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = if (isZero) Color(0xFF072B17) else Color(0xFF3B1114)
+            // Exit Code Badge
+            if (isTerminated) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Red.copy(alpha = 0.12f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = L.components.agentToolCallCard.stopped2,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.Red
+                    )
+                }
+            } else if (toolCall.exitCode != null && !isRunning && !isPendingApproval && !isRejected) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (isSuccess) QuotaGreen.copy(alpha = 0.12f) else Color.Red.copy(alpha = 0.12f))
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
                 ) {
                     Text(
                         text = "exit ${toolCall.exitCode}",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isZero) Color(0xFF22C55E) else Color(0xFFF87171),
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isSuccess) QuotaGreen else Color.Red
                     )
                 }
             }
         }
 
+        // Always-visible Image Preview for Generate Image tool (once generated)
+        if (isImageOutput && !isRunning && (toolCall.output.isNotBlank() || isSuccess)) {
+            val displayUri = resolvedImageUri.ifBlank { toolCall.output }
+            val coilData: Any? = remember(displayUri, resolvedImageUri) {
+                    val cachedFile = HubMediaResolver.cachedFile(toolCall.output)
+                    when {
+                        cachedFile != null -> cachedFile
+                        displayUri.startsWith("data:image/") -> {
+                            try {
+                                val b64 = displayUri.substringAfter("base64,")
+                                if (b64.isNotBlank()) {
+                                    android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                                } else null
+                            } catch (_: Exception) { displayUri }
+                        }
+                        displayUri.startsWith("file://") -> {
+                            val f = java.io.File(displayUri.removePrefix("file://"))
+                            if (f.exists() && f.canRead()) f else displayUri
+                        }
+                        displayUri.isNotBlank() -> {
+                            val f = java.io.File(displayUri)
+                            if (f.exists() && f.canRead()) f else displayUri
+                        }
+                        else -> null
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = com.jarvisai.assistant.theme.AppColors.terminalBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(com.jarvisai.assistant.theme.AppColors.editorBg)
+                                .clickable(onClickLabel = L.components.agentToolCallCard.fullView) {
+                                    if (displayUri.isNotBlank()) showFullScreenViewer = true
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isResolvingImage) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(180.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = L.components.agentToolCallCard.loadingImage,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else {
+                                AsyncImage(
+                                    model = ImageRequest.Builder(context)
+                                        .data(coilData)
+                                        .crossfade(true)
+                                        .build(),
+                                    contentDescription = toolCall.command,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 140.dp, max = 340.dp)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = L.components.agentToolCallCard.tapImageToEnlargeDoubleTap,
+                                fontSize = 11.sp,
+                                color = Color.Gray,
+                                modifier = Modifier.weight(1f)
+                            )
+
+                            IconButton(
+                                onClick = { showFullScreenViewer = true },
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Fullscreen,
+                                    contentDescription = L.components.agentToolCallCard.fullView,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+
+                            val snackbarHostState = LocalSnackbarHostState.current
+                            val coroutineScope = rememberCoroutineScope()
+                            IconButton(
+                                onClick = {
+                                    ImageDownloadHelper.downloadImage(
+                                        context = context,
+                                        imageSource = displayUri,
+                                        title = toolCall.command,
+                                        coroutineScope = coroutineScope,
+                                        snackbarHostState = snackbarHostState
+                                    )
+                                },
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = L.components.agentToolCallCard.downloadImage,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+        // Expanded Terminal / Tool Output
         AnimatedVisibility(
             visible = isExpanded,
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically()
         ) {
-            Column(modifier = Modifier.padding(start = 20.dp, top = 3.dp, bottom = 6.dp)) {
-                if ((isFileWriteOrEdit || extractedFilePath != null) && !extractedFilePath.isNullOrBlank()) {
-                    val targetFile = File(extractedFilePath)
-                    val isWebPreviewable = targetFile.extension.lowercase() in setOf("html", "htm")
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = com.jarvisai.assistant.theme.AppColors.terminalBg,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, top = 4.dp, bottom = 4.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp)
+                ) {
+                    // Command Bar with copy
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
+                        val commandPrefix = when {
+                            isSystemNotice -> L.components.agentToolCallCard.notificationCommand(toolCall.command)
+                            isSearch -> L.components.agentToolCallCard.searchQueryCommand(toolCall.command)
+                            isReader -> "URL: ${toolCall.command}"
+                            isMath -> L.components.agentToolCallCard.casExprCommand(toolCall.command)
+                            isViewFile -> L.components.agentToolCallCard.fileCommand(toolCall.command)
+                            isEditFile -> L.components.agentToolCallCard.fileCommand(toolCall.command)
+                            isListDir -> L.components.agentToolCallCard.directoryCommand(toolCall.command)
+                            isGrep -> L.components.agentToolCallCard.grepCommand(toolCall.command)
+                            isFind -> L.components.agentToolCallCard.findCommand(toolCall.command)
+                            isGenImg -> L.components.agentToolCallCard.promptCommand(toolCall.command)
+                            isMcp -> "MCP: ${toolCall.command}"
+                            else -> if (isBash) "$ ${toolCall.command}" else toolCall.command
+                        }
+                        Text(
+                            text = commandPrefix,
+                            fontFamily = if (isBash || isMcp) FontFamily.Monospace else FontFamily.Default,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            color = ClaudeTerracotta,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        if (toolCall.durationMs != null && toolCall.durationMs > 0) {
+                            Text(
+                                text = "⏱️ ${formatDuration(toolCall.durationMs)}",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                // TalkBack reads the time, not "stopwatch"
+                                modifier = Modifier.padding(horizontal = 6.dp).clearAndSetSemantics { contentDescription = formatDuration(toolCall.durationMs) }
+                            )
+                        }
+
+                        IconButton(
                             onClick = {
-                                WorkspaceSyncManager.requestOpenFileInIde(targetFile.absolutePath)
+                                if (SafeClipboard.copy(context, "Tool Output", toolCall.output)) Toast.makeText(context, L.components.agentToolCallCard.outputCopied, Toast.LENGTH_SHORT).show()
                             },
-                            shape = RoundedCornerShape(6.dp),
-                            color = Color(0xFF141B26),
-                            border = BorderStroke(0.8.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)),
-                            modifier = Modifier.testTag("tool_card_open_in_ide_button")
+                            modifier = Modifier.size(24.dp)
                         ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentCopy,
+                                contentDescription = L.components.agentToolCallCard.copyOutput,
+                                tint = Color.Gray,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    if (toolCall.output.isEmpty()) {
+                        val emptyMessage = when {
+                            isRunning && isViewFile -> L.components.agentToolCallCard.readingFileContents
+                            isRunning && isEditFile -> L.components.agentToolCallCard.applyingFileModifications
+                            isRunning && isListDir -> L.components.agentToolCallCard.scanningDirectory
+                            isRunning && (isFind || isGrep) -> L.components.agentToolCallCard.searching
+                            isRunning && isGenImg -> L.components.agentToolCallCard.generatingImage
+                            isRunning && isMcp -> L.components.agentToolCallCard.executingMcpTool
+                            isRunning && isBash -> L.components.agentToolCallCard.runningInTermux
+                            isRunning -> L.components.agentToolCallCard.processing
+                            isPendingApproval -> L.components.agentToolCallCard.waitingForApproval
+                            isViewFile -> L.components.agentToolCallCard.fileInspectedByModel
+                            isEditFile -> L.components.agentToolCallCard.fileModificationCompleted
+                            isListDir -> L.components.agentToolCallCard.directoryContentsScanned
+                            isFind || isGrep -> L.components.agentToolCallCard.searchCompletedNoOutput
+                            isGenImg -> L.components.agentToolCallCard.imageGenerationCompleted
+                            isMcp -> L.components.agentToolCallCard.mcpToolExecutedNoOutput
+                            else -> L.components.agentToolCallCard.noOutputReturned
+                        }
+                        Text(
+                            text = emptyMessage,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = Color.Gray
+                        )
+                    } else {
+                        // a long output shows its start here (laying out all of it would stall the chat); the whole of it
+                        // opens in a viewer that only draws the lines on screen
+                        val preview = remember(toolCall.output) { toolOutputPreview(toolCall.output) }
+                        Text(
+                            text = preview.text,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = com.jarvisai.assistant.theme.AppColors.editorText,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                        )
+                        if (preview.shortened) {
+                            Spacer(modifier = Modifier.height(6.dp))
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(role = Role.Button) { showFullOutput = true }
+                                    .padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Code,
-                                    contentDescription = "Open in Sora IDE",
-                                    tint = Color(0xFF38BDF8),
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = "Open in Sora IDE",
-                                    color = Color(0xFF38BDF8),
+                                    text = if (preview.shownLines < preview.totalLines) {
+                                        L.components.agentToolCallCard.showingLinesOfTotal(preview.shownLines, preview.totalLines)
+                                    } else {
+                                        L.components.agentToolCallCard.longLinesShortened
+                                    },
                                     fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    color = Color.Gray,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = L.components.agentToolCallCard.openFullOutput,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ClaudeTerracotta
                                 )
                             }
                         }
-
-                        if (isWebPreviewable) {
-                            Surface(
-                                onClick = {
-                                    val rootDir = targetFile.parentFile ?: targetFile
-                                    val url = CloudPreviewServer.start(
-                                        rootDir = rootDir,
-                                        port = JarvisHubConfig.ISOLATED_WEB_PREVIEW_PORT
-                                    ) + "/" + targetFile.name
-                                    com.jarvisai.assistant.browser.BrowserSessionManager.instance.init(context)
-                                    com.jarvisai.assistant.browser.BrowserSessionManager.instance.openUrlFromUi(
-                                        rawUrl = url,
-                                        switchToBrowser = true
-                                    )
-                                },
-                                shape = RoundedCornerShape(6.dp),
-                                color = Color(0xFF141B26),
-                                border = BorderStroke(0.8.dp, Color(0xFF22C55E).copy(alpha = 0.45f)),
-                                modifier = Modifier.testTag("tool_card_live_preview_button")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Visibility,
-                                        contentDescription = "Live Web Preview",
-                                        tint = Color(0xFF22C55E),
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Live Preview (:2239)",
-                                        color = Color(0xFF22C55E),
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = Color(0xFF0D1117),
-                    border = BorderStroke(0.6.dp, Color(0xFF1F2937)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (isRunning) "RUNNING..." else if (isFileWriteOrEdit) "FILE DIFF & OUTPUT" else "OUTPUT",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isRunning) Color(0xFF38BDF8) else Color(0xFF6B7280),
-                                fontFamily = FontFamily.Monospace
-                            )
-                            if (toolCall.output.isNotBlank() || toolCall.command.isNotBlank()) {
-                                IconButton(
-                                    onClick = {
-                                        val clipContent = buildString {
-                                            if (toolCall.command.isNotBlank()) appendLine("$ ${toolCall.command}")
-                                            if (toolCall.output.isNotBlank()) append(toolCall.output)
-                                        }.trim()
-                                        clipboardManager.setText(AnnotatedString(clipContent))
-                                        Toast.makeText(context, "Copied step output", Toast.LENGTH_SHORT).show()
-                                    },
-                                    modifier = Modifier.size(24.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ContentCopy,
-                                        contentDescription = "Copy step output",
-                                        tint = Color(0xFF9CA3AF),
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        if (cleanDisplayCommand.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = "$ $cleanDisplayCommand",
-                                color = Color(0xFFE5E7EB),
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 6,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        val rawOutput = toolCall.output.ifBlank {
-                            if (isRunning) "Executing live on device..." else "(no output)"
-                        }
-                        val hasDiffLines = rawOutput.lines().any {
-                            it.startsWith("+") || it.startsWith("-") || it.startsWith("@@")
-                        }
-
-                        if (hasDiffLines) {
-                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                rawOutput.lines().take(60).forEach { line ->
-                                    val bg = when {
-                                        line.startsWith("+") && !line.startsWith("+++") -> Color(0xFF22C55E).copy(alpha = 0.14f)
-                                        line.startsWith("-") && !line.startsWith("---") -> Color(0xFFEF4444).copy(alpha = 0.14f)
-                                        else -> Color.Transparent
-                                    }
-                                    val fg = when {
-                                        line.startsWith("+") && !line.startsWith("+++") -> Color(0xFF86EFAC)
-                                        line.startsWith("-") && !line.startsWith("---") -> Color(0xFFFCA5A5)
-                                        line.startsWith("@@") -> Color(0xFF60A5FA)
-                                        else -> Color(0xFFD1D5DB)
-                                    }
-                                    Text(
-                                        text = line,
-                                        color = fg,
-                                        fontSize = 10.5.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(bg)
-                                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-                        } else {
-                            Text(
-                                text = rawOutput,
-                                color = if (isFailed) Color(0xFFFCA5A5) else Color(0xFF9CA3AF),
-                                fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 50,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
                     }
                 }
             }
         }
     }
-}
 
-private fun formatAntiGemToolDuration(durationMs: Long): String? {
-    if (durationMs <= 0L) return null
-    return when {
-        durationMs < 1000L -> "${durationMs}ms"
-        durationMs < 60_000L -> String.format(Locale.US, "%.1fs", durationMs / 1000.0)
-        else -> {
-            val totalSec = durationMs / 1000L
-            val mins = totalSec / 60L
-            val secs = totalSec % 60L
-            if (secs > 0L) "${mins}m ${secs}s" else "${mins}m"
-        }
+    if (showFullOutput) {
+        ToolOutputDialog(
+            title = toolCall.command,
+            output = toolCall.output,
+            onDismiss = { showFullOutput = false }
+        )
     }
-}
 
-private fun extractLineRangeSuffix(toolCall: ToolCall): String? {
-    val sources = listOf(toolCall.args.trim(), toolCall.command.trim())
-    for (src in sources) {
-        if (src.startsWith("{")) {
-            val suffix = runCatching {
-                val obj = JSONObject(src)
-                val start = when {
-                    obj.has("StartLine") -> obj.optInt("StartLine", -1)
-                    obj.has("startLine") -> obj.optInt("startLine", -1)
-                    obj.has("start_line") -> obj.optInt("start_line", -1)
-                    else -> -1
-                }
-                val end = when {
-                    obj.has("EndLine") -> obj.optInt("EndLine", -1)
-                    obj.has("endLine") -> obj.optInt("endLine", -1)
-                    obj.has("end_line") -> obj.optInt("end_line", -1)
-                    else -> -1
-                }
-                if (start >= 0 && end >= 0) "(lines $start-$end)" else null
-            }.getOrNull()
-            if (suffix != null) return suffix
-        }
+    if (showFullScreenViewer) {
+        val displayUri = resolvedImageUri.ifBlank { toolCall.output }
+        FullScreenImageDialog(
+            imageUrl = displayUri,
+            title = toolCall.command,
+            onDismiss = { showFullScreenViewer = false }
+        )
     }
-    return null
-}
-
-private fun extractCleanCommandSummary(toolCall: ToolCall): String {
-    val rawCmd = toolCall.command.trim()
-    val rawArgs = toolCall.args.trim()
-    val jsonSource = when {
-        rawCmd.startsWith("{") -> rawCmd
-        rawArgs.startsWith("{") -> rawArgs
-        else -> null
-    }
-    if (jsonSource != null) {
-        val parsed = runCatching {
-            val obj = JSONObject(jsonSource)
-            val keys = listOf(
-                "CommandLine", "commandLine", "command", "cmd",
-                "TargetFile", "targetFile", "AbsolutePath", "absolutePath",
-                "absolutePathUri", "uri", "filePath", "path",
-                "DirectoryPath", "directoryPath", "directoryPathUri",
-                "Query", "query", "SearchTerm", "Pattern", "pattern",
-                "Url", "url", "taskName", "name", "toolSummary"
-            )
-            keys.firstNotNullOfOrNull { k ->
-                obj.optString(k, "").trim().removePrefix("file://").takeIf { it.isNotBlank() }
-            }
-        }.getOrNull()
-        if (!parsed.isNullOrBlank()) return parsed
-    }
-    if (rawCmd.isNotBlank() && !rawCmd.startsWith("{")) return rawCmd.removePrefix("file://")
-    if (rawArgs.isNotBlank() && !rawArgs.startsWith("{")) return rawArgs.removePrefix("file://")
-    return toolCall.name.replace('_', ' ')
-}
-
-private fun extractTargetFilePath(toolCall: ToolCall): String? {
-    val candidates = listOf(toolCall.args, toolCall.command, toolCall.output)
-    for (raw in candidates) {
-        val trimmed = raw.trim().removePrefix("file://")
-        if (trimmed.startsWith("{")) {
-            runCatching {
-                val obj = JSONObject(trimmed)
-                val keys = listOf("TargetFile", "targetFile", "absolutePathUri", "uri", "path", "file_path", "filePath", "AbsolutePath", "file")
-                for (k in keys) {
-                    val v = obj.optString(k, "").trim().removePrefix("file://")
-                    if (v.isNotBlank() && (v.contains("/") || v.contains("."))) return v
-                }
-            }
-        }
-        if (trimmed.startsWith("/") && !trimmed.contains(" ") && trimmed.length < 260) {
-            return trimmed
-        }
-    }
-    return null
 }

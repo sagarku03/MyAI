@@ -330,3 +330,67 @@ private class SandboxClient(private val conversationId: String, private val onLo
         403 -> "Forbidden"; 404 -> "Not Found"; 500 -> "Internal Server Error"; 502 -> "Bad Gateway"; else -> "Status"
     }
 }
+
+/**
+ * Self-contained host for previewing a running HTTP service inside an Antigravity Cloud VM
+ * from [com.jarvisai.assistant.ui.JarvisApp] without inflating the main Scaffold method.
+ */
+@Composable
+fun CloudPreviewOverlayHost(
+    showChooser: Boolean,
+    conversationId: String,
+    currentMessages: List<com.jarvisai.assistant.model.ChatMessageEntity>,
+    onDismissChooser: () -> Unit,
+    onToastError: (String) -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var inAppTarget by remember { mutableStateOf<Pair<String, Int>?>(null) }
+
+    val agentMessages = remember(currentMessages, conversationId) {
+        currentMessages.map { entity ->
+            val tools = entity.toolCallsJson?.let { raw ->
+                runCatching { com.jarvisai.assistant.ui.screens.parseToolCallsFromJson(raw) }.getOrNull()
+            }.orEmpty()
+            ChatMessage(
+                id = entity.id.toString(),
+                conversationId = conversationId,
+                role = if (entity.role.equals("user", ignoreCase = true)) "user" else "assistant",
+                content = entity.content,
+                toolCalls = tools
+            )
+        }
+    }
+    val suggestedPorts = remember(agentMessages) { cloudPreviewPorts(agentMessages) }
+
+    if (showChooser && conversationId.isNotBlank()) {
+        CloudPreviewChooser(
+            suggestedPorts = suggestedPorts,
+            onOpenInApp = { port ->
+                onDismissChooser()
+                inAppTarget = conversationId to port
+            },
+            onOpenInBrowser = { port ->
+                onDismissChooser()
+                runCatching {
+                    val url = CloudPreviewServer.urlFor(conversationId, port)
+                    context.startActivity(
+                        android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url))
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }.onFailure { err ->
+                    onToastError("Could not open browser preview: ${err.message ?: "unknown error"}")
+                }
+            },
+            onDismiss = onDismissChooser
+        )
+    }
+
+    inAppTarget?.let { (cid, port) ->
+        CloudPreviewDialog(
+            conversationId = cid,
+            suggestedPorts = suggestedPorts,
+            initialPort = port,
+            onDismiss = { inAppTarget = null }
+        )
+    }
+}

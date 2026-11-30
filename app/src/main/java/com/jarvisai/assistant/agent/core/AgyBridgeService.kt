@@ -54,6 +54,15 @@ data class AgyProjectSummary(
     val path: String
 )
 
+data class AgyActiveInstance(
+    val conversationId: String,
+    val model: String,
+    val workspaceDir: String,
+    val pid: Long = 0,
+    val uptimeSeconds: Long = 0,
+    val isBusy: Boolean = false
+)
+
 data class AgyHubStatus(
     val status: String = "idle",
     val port: String = BuildConfig.HUB_PORT.toString(),
@@ -228,6 +237,19 @@ class AgyBridgeService private constructor() {
         recomputeSystemConnectionState()
     }
 
+    fun updateAuthChecking(isChecking: Boolean) {
+        currentAuthChecking = isChecking
+        recomputeSystemConnectionState()
+    }
+
+    fun updateConnectionState(newState: BridgeConnectionState) {
+        _connectionState.value = newState
+    }
+
+    fun resetState() {
+        notifyLocalStopped()
+    }
+
     fun notifyLocalStopped() {
         isBridgeConnected = false
         currentHubStatusStr = "stopped"
@@ -371,6 +393,75 @@ class AgyBridgeService private constructor() {
                 Result.failure(e)
             }
         }
+
+    suspend fun prewarm(
+        conversationId: String?,
+        model: String,
+        workspaceDir: String? = null,
+        httpBaseUrl: String = getBaseUrl()
+    ) = withContext(Dispatchers.IO) {
+        try {
+            val targetId = conversationId ?: "new"
+            val payload = JSONObject().apply {
+                put("model", model)
+                if (!workspaceDir.isNullOrBlank()) put("workspaceDir", workspaceDir)
+            }.toString()
+            val request = Request.Builder()
+                .url("${httpBaseUrl.trimEnd('/')}/api/conversations/$targetId/warm")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(request).execute().use { }
+        } catch (e: Exception) {
+            Log.w(TAG, "prewarm failed (non-fatal): ${e.message}")
+        }
+    }
+
+    suspend fun fetchActiveInstances(httpBaseUrl: String = getBaseUrl()): Result<List<AgyActiveInstance>> =
+        withContext(Dispatchers.IO) {
+            try {
+                if (!awaitBridgeReady()) return@withContext Result.failure(Exception("IDE Bridge is offline"))
+                val request = Request.Builder().url("${httpBaseUrl.trimEnd('/')}/api/instances").get().build()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@withContext Result.failure(Exception("HTTP ${response.code}"))
+                    val arr = JSONObject(response.body?.string() ?: "{}").optJSONArray("instances") ?: JSONArray()
+                    val list = buildList {
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.getJSONObject(i)
+                            add(
+                                AgyActiveInstance(
+                                    conversationId = obj.getString("conversationId"),
+                                    model = obj.optString("model", ""),
+                                    workspaceDir = obj.optString("workspaceDir", ""),
+                                    pid = obj.optLong("pid", 0),
+                                    uptimeSeconds = obj.optLong("uptimeSeconds", 0),
+                                    isBusy = obj.optBoolean("isBusy", false)
+                                )
+                            )
+                        }
+                    }
+                    Result.success(list)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "fetchActiveInstances failed: ${e.message}")
+                Result.failure(e)
+            }
+        }
+
+    suspend fun terminateInstance(
+        conversationId: String,
+        httpBaseUrl: String = getBaseUrl()
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder()
+                .url("${httpBaseUrl.trimEnd('/')}/api/instances/$conversationId/terminate")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(request).execute().use { it.isSuccessful }
+        } catch (e: Exception) {
+            Log.w(TAG, "terminateInstance failed: ${e.message}")
+            false
+        }
+    }
 
     suspend fun cloneRepository(
         repoUrl: String,

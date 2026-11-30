@@ -36,6 +36,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         com.jarvisai.assistant.util.IndiaTimeUtils.enforceProcessIndiaTimeZone()
         super.onCreate(savedInstanceState)
+        com.jarvisai.assistant.browser.WebViewDataDir.noticeIfSpare(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            com.jarvisai.assistant.data.files.CacheJanitor.trimAll(applicationContext, force = true)
+        }
+        com.jarvisai.assistant.data.netcap.NetcapFeature.init(this)
+        com.jarvisai.assistant.ui.netcap.NetFloating.attach(applicationContext)
+        if (com.jarvisai.assistant.ui.netcap.NetFloating.handleIntent(intent)) {
+            com.jarvisai.assistant.ui.netcap.NetFloating.requestPage()
+        }
 
         com.jarvisai.assistant.data.homescreen.HomeRouter.handle(applicationContext, intent)
         com.jarvisai.assistant.ui.netcap.NetFloating.attach(applicationContext)
@@ -53,6 +62,7 @@ class MainActivity : ComponentActivity() {
                 JarvisApp(viewModel = jarvisViewModel)
             }
         }
+        com.jarvisai.assistant.ui.components.SafeActionModeLayout.wrapContent(this)
 
         // --- STEP 2: NON-BLOCKING BACKGROUND SERVICE INITIALIZATIONS ---
         safeInitializeServices()

@@ -176,6 +176,7 @@ object GlobalContext {
     fun firstMessageBody(): String? {
         val parts = mutableListOf<String>()
         if (_builtInEnabled.value) parts += builtInText()
+        com.jarvisai.assistant.i18n.LanguageManager.aiReplyContext()?.let { parts += it }
         RenderBundle.promptSection(canReadFiles = canReadAppFiles)?.let { parts += it }
         val own = active().filter { !it.everyMessage }
         if (own.isNotEmpty()) parts += "## The user's own instructions\n" + entriesBlock(own)
@@ -190,7 +191,7 @@ object GlobalContext {
 
     fun fingerprint(): String = Integer.toHexString((firstMessageBody() ?: "").hashCode())
 
-    fun wrap(chatId: String?, hasEarlierMessages: Boolean, text: String): Pair<String, String?> {
+    fun wrap(chatId: String?, hasEarlierMessages: Boolean, text: String, after: Boolean = false): Pair<String, String?> {
         val first = firstMessageBody()
         val fp = fingerprint()
         val known = chatId?.takeIf { it.isNotBlank() }?.let { id -> synchronized(sent) { sent[id] } }
@@ -214,7 +215,7 @@ object GlobalContext {
             }
         }
         if (sendFirst && !chatId.isNullOrBlank()) markSent(chatId, fp)
-        return (PromptExpansion.hidden(note) + text) to (if (sendFirst) fp else null)
+        return (if (after) text + PromptExpansion.hidden(note) else PromptExpansion.hidden(note) + text) to (if (sendFirst) fp else null)
     }
 
     fun markSent(chatId: String, fp: String) {

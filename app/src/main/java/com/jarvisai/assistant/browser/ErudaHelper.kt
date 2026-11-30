@@ -27,7 +27,7 @@ object ErudaHelper {
 
             // Try loading bundled local asset first if present, falling back to jsDelivr CDN
             val localAssetJs = runCatching {
-                webView.context.assets.open("eruda.min.js").bufferedReader().use { it.readText() }
+                webView.context.assets.open("eruda/eruda.js").bufferedReader().use { it.readText() }
             }.getOrNull()
 
             val showCall = if (showImmediately) "eruda.show();" else ""

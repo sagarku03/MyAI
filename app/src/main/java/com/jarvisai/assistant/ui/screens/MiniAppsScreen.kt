@@ -97,6 +97,11 @@ fun MiniAppsScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = {
+                        context.startActivity(android.content.Intent(context, com.jarvisai.assistant.ui.miniapps.MiniAppsActivity::class.java))
+                    }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Default.Apps, contentDescription = "Mini-App Drawer & Store", tint = Color(0xFF38BDF8))
+                    }
                     IconButton(onClick = { MiniAppsManager.refresh(context) }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh mini-apps", tint = Color(0xFF38BDF8))
                     }

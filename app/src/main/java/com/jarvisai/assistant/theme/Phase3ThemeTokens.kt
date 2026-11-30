@@ -81,6 +81,22 @@ fun GeminiTheme(content: @Composable () -> Unit) {
     JarvisHudTheme(content = content)
 }
 
+val LocalIsDarkTheme = staticCompositionLocalOf { true }
+
+@Composable
+fun isSystemInDarkThemeRobust(): Boolean = androidx.compose.foundation.isSystemInDarkTheme()
+
+@Composable
+fun GeminiTheme(
+    darkTheme: Boolean,
+    content: @Composable () -> Unit
+) {
+    ThemeManager.setEffectiveDark(darkTheme)
+    androidx.compose.runtime.CompositionLocalProvider(LocalIsDarkTheme provides darkTheme) {
+        JarvisHudTheme(content = content)
+    }
+}
+
 /**
  * Scales the app's own chrome and text sizes independently of Android system display scaling.
  */
@@ -139,3 +155,24 @@ object AppFontScale {
 }
 
 val LocalAppFontScale = staticCompositionLocalOf { 1f }
+
+@androidx.compose.runtime.Composable
+fun isAppInDarkTheme(): Boolean = LocalIsDarkTheme.current
+
+val ClaudeTerracottaDark: Color get() = AppColors.secondary
+val ClaudeCream: Color get() = AppColors.background
+val ClaudeWarmSurface: Color get() = AppColors.background
+val ClaudeUserBubbleLight: Color get() = AppColors.userBubble
+val ClaudeThinkingLight: Color get() = AppColors.thinkingBg
+val ClaudeDarkBg: Color get() = AppColors.background
+val ClaudeDarkSurface: Color get() = AppColors.card
+val ClaudeUserBubbleDark: Color get() = AppColors.userBubble
+val ClaudeThinkingDark: Color get() = AppColors.thinkingBg
+val CodeBlockBgDark: Color get() = AppColors.codeBg
+val TextPrimaryLight: Color get() = AppColors.onBackground
+val TextSecondaryLight: Color get() = AppColors.textSecondary
+val TextPrimaryDark: Color get() = AppColors.onBackground
+val TextSecondaryDark: Color get() = AppColors.textSecondary
+val QuotaAmber: Color get() = AppColors.warning
+val GeminiBlue: Color get() = AppColors.info
+val GeminiPurple: Color get() = AppColors.accentAlt

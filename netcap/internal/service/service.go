@@ -18,9 +18,12 @@ import (
 	"time"
 
 	"antigem/netcap/internal/analyze"
+	"antigem/netcap/internal/apis"
 	"antigem/netcap/internal/flow"
 	"antigem/netcap/internal/intercept"
+	"antigem/netcap/internal/netsim"
 	"antigem/netcap/internal/query"
+	"antigem/netcap/internal/resolve"
 	"antigem/netcap/internal/rules"
 	"antigem/netcap/internal/script"
 	"antigem/netcap/internal/store"
@@ -58,6 +61,11 @@ type Options struct {
 	Logf      func(string, ...any)
 	// Dial opens upstream connections (nil = direct). Tests map addresses; later: an upstream proxy.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Resolver looks up names for the engine's own connections (nil = resolve.Default, whose servers the control
+	// channel sets).
+	Resolver *resolve.Resolver
+	// APIsDir is the APIs tab's folder (default: "apis" next to DataDir, i.e. ~/.antigem/apis).
+	APIsDir string
 	// Version of the engine (shown by the GUI).
 	Version string
 }
@@ -73,6 +81,8 @@ type CaptureState struct {
 	Ignore       []string  `json:"ignore,omitempty"`
 	Mirror       string    `json:"mirror,omitempty"` // filter of flows written to files ("" = off)
 	ByAgent      bool      `json:"by_agent,omitempty"`
+	// Mode is how the platform captures: "vpn" (Android VpnService), "root" (Android iptables, no VPN), "" (PC proxy).
+	Mode string `json:"mode,omitempty"`
 }
 
 // Service is the engine's core.
@@ -108,6 +118,18 @@ type Service struct {
 	live    liveHub   // the GUI's live list (ui_live.go)
 	docs    *docCache // decoded bodies the GUI pages through (ui_body.go)
 	uiState stateCache
+
+	// Sim is the simulated network for the apps (conditions.json); hosts the user's DNS override (hosts.json).
+	Sim   *netsim.Sim
+	hosts hostsTable
+
+	pausedSig signal // the set of paused items changed (the control channel tells the app)
+	factsMu   sync.RWMutex
+	facts     *DeviceFacts // from the app, in memory only (privacy report)
+
+	// APIs is the APIs tab (collections, environments, sends, runs); api its history sessions (apis.go).
+	APIs *apis.Manager
+	api  apiState
 }
 
 // Session is one capture project.
@@ -129,6 +151,7 @@ func New(opts Options) (*Service, error) {
 	}
 	s := &Service{opts: opts, Hub: NewHub(), opened: map[string]*Session{}, mirrorCh: make(chan mirrorItem, 1024), started: time.Now()}
 	s.docs = newDocCache(filepath.Join(opts.DataDir, "tmp", "view"), 64<<20)
+	s.newAPIs()
 	s.settings = s.loadSettings()
 	ca := opts.CA
 	if ca == nil {
@@ -149,6 +172,8 @@ func New(opts Options) (*Service, error) {
 		opts.Logf("rules: %v", err)
 	}
 	s.Rules = rs
+	s.hosts.load(hostsPath(opts.DataDir))
+	s.Sim = netsim.New(conditionsPath(opts.DataDir))
 	if err := s.openActive(); err != nil {
 		return nil, err
 	}
@@ -164,8 +189,9 @@ func New(opts Options) (*Service, error) {
 			return matchHosts(s.settings.InsecureUpstream, host)
 		},
 		Logf:  opts.Logf,
-		Dial:  opts.Dial,
+		Dial:  s.appDial(s.hostsDial(s.baseDial())),
 		Hooks: s,
+		Sim:   s.Sim,
 	})
 	go s.mirrorLoop()
 	return s, nil
@@ -177,6 +203,7 @@ func (s *Service) Close() {
 		s.Scripts.Close()
 	}
 	s.docs.closeAll()
+	s.closeAPISessions()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, sess := range s.opened {
@@ -306,8 +333,12 @@ func (s *Service) StartCapture(o StartOptions) error {
 		}
 	}
 	s.mu.Lock()
+	mode := "" // the platform said how it captures while it started (SetCaptureApps)
+	if s.capture.On {
+		mode = s.capture.Mode
+	}
 	s.capture = CaptureState{On: true, Apps: o.Apps, Since: time.Now(), DecryptOnly: o.DecryptOnly,
-		NeverDecrypt: o.NeverDecrypt, Ignore: o.Ignore, Mirror: o.Mirror, ByAgent: o.ByAgent}
+		NeverDecrypt: o.NeverDecrypt, Ignore: o.Ignore, Mirror: o.Mirror, ByAgent: o.ByAgent, Mode: mode}
 	s.mirrorF = mf
 	s.mu.Unlock()
 	return nil
@@ -333,14 +364,16 @@ func (s *Service) CaptureStopped() {
 	s.mu.Unlock()
 }
 
-// SetCaptureApps updates the captured apps (the app started the VPN from its own screen).
-func (s *Service) SetCaptureApps(on bool, apps []string) {
+// SetCaptureApps updates the captured apps and how they are captured (mode "vpn" or "root"; the app started the
+// capture from its own screen, or for StartCapture).
+func (s *Service) SetCaptureApps(on bool, apps []string, mode string) {
 	s.mu.Lock()
 	if on && !s.capture.On {
-		s.capture = CaptureState{On: true, Apps: apps, Since: time.Now()}
+		s.capture = CaptureState{On: true, Apps: apps, Since: time.Now(), Mode: mode}
 	} else {
 		s.capture.On = on
 		s.capture.Apps = apps
+		s.capture.Mode = mode
 	}
 	s.mu.Unlock()
 }
@@ -432,6 +465,7 @@ func (s *Service) sessOf(f *flow.Flow) *Session {
 // Update writes the flow's current state.
 func (s *Service) Update(f *flow.Flow) {
 	f.Endpoint = analyze.EndpointKey(f)
+	s.markHosts(f)
 	sess := s.sessOf(f)
 	if c := sess.Store.Put(f); c != nil {
 		s.live.flow(s, sess.ID, c, false)
@@ -444,12 +478,16 @@ func (s *Service) Finish(f *flow.Flow) {
 	s.active.Delete(f)
 	f.Done = true
 	f.Endpoint = analyze.EndpointKey(f)
+	s.markHosts(f)
 	if stored := sess.Store.Put(f); stored != nil {
 		s.live.flow(s, sess.ID, stored, false)
 	}
 	c := f.Clone()
 	s.Hub.Publish(Event{Session: sess.ID, Flow: c})
 	s.reqBodies.Delete(f)
+	if strings.HasPrefix(sess.ID, apis.SessionPrefix) {
+		return // an APIs-tab history (a send again from its viewer): not captured traffic, no scripts or mirror
+	}
 	if s.completeCh != nil && s.wantComplete() {
 		select {
 		case s.completeCh <- completeItem{sess: sess, f: f.Clone()}:
@@ -620,10 +658,16 @@ func (s *Service) Current() *Session {
 	return s.sess
 }
 
-// Session returns a session by id ("" = active).
+// Session returns a session by id ("" = active; "api:<workspace>" = the APIs tab's history of a workspace).
 func (s *Service) Session(id string) (*Session, error) {
 	if id == "" {
 		return s.Current(), nil
+	}
+	if ws, ok := strings.CutPrefix(id, apis.SessionPrefix); ok {
+		if ws == "" {
+			return nil, fmt.Errorf("no session %s (give api:<workspace>)", id)
+		}
+		return s.apiSession(ws)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

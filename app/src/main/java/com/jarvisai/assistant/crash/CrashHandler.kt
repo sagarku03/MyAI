@@ -82,6 +82,7 @@ object CrashHandler {
             appendLine("Variant: $variant (${BuildConfig.TARGET_ABI})")
             val chrootOn = runCatching { ChrootManager.isActive(context).toString() }.getOrDefault("unknown")
             appendLine("isChrootEnabled: $chrootOn")
+            appendLine("WebView folder: ${com.jarvisai.assistant.browser.WebViewDataDir.folder}")
             appendLine("Package: ${context.packageName}")
             appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")

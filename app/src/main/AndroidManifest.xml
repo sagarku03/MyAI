@@ -51,6 +51,9 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="com.android.launcher.permission.INSTALL_SHORTCUT" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
     <uses-permission
@@ -160,6 +163,7 @@
     <application
         android:name="com.jarvisai.assistant.AgentraApplication"
         android:allowBackup="false"
+        android:largeHeap="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:hasFragileUserData="true"
@@ -171,7 +175,18 @@
         android:supportsRtl="true"
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.MyApplication">
+        <provider
+            android:name="androidx.startup.InitializationProvider"
+            android:authorities="${applicationId}.androidx-startup"
+            android:exported="false"
+            tools:node="merge">
+            <meta-data
+                android:name="androidx.work.WorkManagerInitializer"
+                android:value="androidx.startup"
+                tools:node="remove" />
+        </provider>
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density"
@@ -630,12 +645,126 @@
             android:process=":crash"
             android:theme="@style/Theme.MyApplication" />
 
-        <!-- Sandboxed Agentra Mini-Apps WebView Host -->
+        <!-- Mini Apps: drawer, GitHub catalog store, .agapp installer, sandboxed WebView host & shortcuts -->
+        <activity
+            android:name="com.jarvisai.assistant.ui.miniapps.MiniAppsActivity"
+            android:exported="true"
+            android:theme="@style/Theme.AntiGem.MiniApp"
+            android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize" />
+        <activity
+            android:name="com.jarvisai.assistant.ui.miniapps.MiniAppStoreActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AntiGem.MiniApp"
+            android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize" />
+        <activity
+            android:name="com.jarvisai.assistant.ui.miniapps.MiniAppInstallActivity"
+            android:exported="true"
+            android:label="Mini app installer"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.antigem.agapp" />
+            </intent-filter>
+            <intent-filter tools:ignore="AppLinkUrlError">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.agapp" />
+                <data android:pathPattern=".*\\..*\\.agapp" />
+                <data android:pathPattern=".*\\..*\\..*\\.agapp" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.agapp" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.agapp" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.agapp" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.agapp" />
+                <data android:pathAdvancedPattern=".*\\.agapp" tools:targetApi="31" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.agapp" />
+                <data android:pathPattern=".*\\..*\\.agapp" />
+                <data android:pathPattern=".*\\..*\\..*\\.agapp" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.agapp" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.agapp" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.agapp" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.agapp" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+        </activity>
         <activity
             android:name="com.jarvisai.assistant.ui.miniapps.MiniAppActivity"
             android:exported="false"
-            android:theme="@style/Theme.MyApplication"
-            android:windowSoftInputMode="adjustResize" />
+            android:documentLaunchMode="intoExisting"
+            android:theme="@style/Theme.AntiGem.MiniApp"
+            android:windowSoftInputMode="stateHidden|adjustResize"
+            android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|density|fontScale" />
+        <activity
+            android:name="com.jarvisai.assistant.ui.miniapps.MiniAppPageActivity"
+            android:exported="false"
+            android:theme="@style/Theme.AntiGem.MiniApp"
+            android:windowSoftInputMode="stateHidden|adjustResize"
+            android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|density|fontScale" />
+        <activity
+            android:name="com.jarvisai.assistant.ui.miniapps.MiniAppLaunchActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="antigem-miniapp" android:host="app" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="com.jarvisai.assistant.ui.miniapps.MiniAppShareActivity"
+            android:exported="true"
+            android:label="Mini app"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
+        <receiver
+            android:name="com.jarvisai.assistant.data.miniapps.MiniAppNotificationReceiver"
+            android:exported="false" />
+        <receiver
+            android:name="com.jarvisai.assistant.data.miniapps.MiniAppAlarmReceiver"
+            android:exported="false" />
+        <receiver
+            android:name="com.jarvisai.assistant.data.miniapps.MiniAppBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <provider
             android:name="com.jarvisai.assistant.data.files.AgentraDocumentsProvider"
             android:authorities="${applicationId}.documents"
@@ -750,6 +879,51 @@
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
+            android:name="com.jarvisai.assistant.InterceptorActivity"
+            android:exported="false"
+            android:label="@string/interceptor_name"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.interceptor"
+            android:theme="@style/Theme.MyApplication"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:configChanges="uiMode|orientation|screenSize|screenLayout|smallestScreenSize"
+            android:windowSoftInputMode="stateHidden|adjustResize" />
+
+        <service
+            android:name="com.jarvisai.assistant.data.netcap.NetcapTileService"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_capture"
+            android:label="@string/interceptor_name"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name="com.jarvisai.assistant.data.netcap.NetcapPausedReceiver"
+            android:exported="false" />
+
+        <activity-alias
+            android:name="com.jarvisai.assistant.InterceptorAlias"
+            android:targetActivity="com.jarvisai.assistant.InterceptorActivity"
+            android:icon="@mipmap/ic_launcher"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:label="@string/interceptor_name"
+            android:theme="@style/Theme.MyApplication"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter android:priority="1">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
     </application>
 

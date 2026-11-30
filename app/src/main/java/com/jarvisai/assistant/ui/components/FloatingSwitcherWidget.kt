@@ -129,6 +129,10 @@ fun FloatingSwitcherWidget(
     tapOpensOverview: Boolean = false,
     onOpenOverview: () -> Unit = {}
 ) {
+    val netcapActive by com.jarvisai.assistant.data.netcap.NetcapFeature.active.collectAsState()
+    val visibleItems = remember(items, netcapActive) {
+        if (netcapActive) items else items.filter { it.id != "network" }
+    }
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     var isExpanded by remember { mutableStateOf(false) }
@@ -251,7 +255,7 @@ fun FloatingSwitcherWidget(
             ) {
                 if (!isExpanded) {
                     // --- COLLAPSED ARC REACTOR PILL ---
-                    val currentDest = items.find { it.id == activeScreen } ?: items.first()
+                    val currentDest = visibleItems.find { it.id == activeScreen } ?: visibleItems.first()
                     Row(
                         modifier = Modifier
                             .combinedClickable(
@@ -300,7 +304,7 @@ fun FloatingSwitcherWidget(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            items.forEach { dest ->
+                            visibleItems.forEach { dest ->
                                 val isSelected = dest.id == activeScreen
                                 IconButton(
                                     onClick = {
@@ -348,7 +352,7 @@ fun FloatingSwitcherWidget(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            items.forEach { dest ->
+                            visibleItems.forEach { dest ->
                                 val isSelected = dest.id == activeScreen
                                 IconButton(
                                     onClick = {

@@ -282,6 +282,24 @@ object ProjectCheckpoints {
         key: String,
         title: String,
         midTurn: Boolean = false
+    ): CheckpointSummary? = beforeTurnByName(agent.name.lowercase(), chatId, workspaceUri, key, title, midTurn)
+
+    suspend fun beforeTurn(
+        agent: com.jarvisai.assistant.domain.model.AgentKind,
+        chatId: String,
+        workspaceUri: String?,
+        key: String,
+        title: String,
+        midTurn: Boolean = false
+    ): CheckpointSummary? = beforeTurnByName(agent.name.lowercase(), chatId, workspaceUri, key, title, midTurn)
+
+    private suspend fun beforeTurnByName(
+        agentName: String,
+        chatId: String,
+        workspaceUri: String?,
+        key: String,
+        title: String,
+        midTurn: Boolean
     ): CheckpointSummary? {
         val path = pathOf(workspaceUri) ?: return null
         val s = knownSettings() ?: return null
@@ -291,7 +309,7 @@ object ProjectCheckpoints {
             "/turn",
             mapOf(
                 "project" to path,
-                "agent" to agent.name.lowercase(),
+                "agent" to agentName,
                 "chat_id" to chatId,
                 "key" to key,
                 "title" to PromptExpansion.collapse(title).lines().firstOrNull { it.isNotBlank() }.orEmpty(),
@@ -311,6 +329,17 @@ object ProjectCheckpoints {
 
     fun beforeTurnInBackground(
         agent: AgentKind,
+        chatId: String,
+        workspaceUri: String?,
+        key: String,
+        title: String
+    ) {
+        if (!mayCheckpoint(workspaceUri)) return
+        background.launch { beforeTurn(agent, chatId, workspaceUri, key, title, midTurn = true) }
+    }
+
+    fun beforeTurnInBackground(
+        agent: com.jarvisai.assistant.domain.model.AgentKind,
         chatId: String,
         workspaceUri: String?,
         key: String,

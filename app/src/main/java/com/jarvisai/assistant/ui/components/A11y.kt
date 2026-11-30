@@ -68,3 +68,10 @@ fun rememberTalkBackOn(): Boolean {
 
 fun Modifier.a11yMinTouchTarget(talkBackOn: Boolean): Modifier =
     if (talkBackOn) this.sizeIn(minWidth = 48.dp, minHeight = 48.dp) else this
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun rememberSheetStateFullUnderTalkBack(): androidx.compose.material3.SheetState {
+    val talkBackOn = rememberTalkBackOn()
+    return androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = talkBackOn)
+}

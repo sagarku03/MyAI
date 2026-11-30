@@ -100,7 +100,8 @@ class CodexChatBackend(
         val (outboundPrompt, ctxFingerprint) = com.jarvisai.assistant.data.context.GlobalContext.wrap(
             chatId = conv.id,
             hasEarlierMessages = hasEarlier,
-            text = expanded
+            text = expanded,
+            after = true
         )
         val userMsgId = UUID.randomUUID().toString()
         val workDir = resolveWorkingDirectory()
@@ -133,7 +134,7 @@ class CodexChatBackend(
             }
             var cancelled = false
             try {
-                val cmd = "cd '$workDir' && codex --model ${cfg.model} --approval-mode ${cfg.approvalPolicy.cliFlag} -q '$cleanPrompt' 2>&1"
+                val cmd = "cd '$workDir' && codex exec --full-auto --json --model ${cfg.model} '$cleanPrompt' 2>&1 || codex exec --model ${cfg.model} '$cleanPrompt' 2>&1"
                 LocalTerminalBridge.instance.executeStreamingCommand(
                     command = cmd,
                     workingDir = workDir,

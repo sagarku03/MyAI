@@ -102,12 +102,13 @@ fun PageOverviewOverlay(
         val sessions by LocalTerminalManager.sessions.collectAsState()
         val notes by NotesMcpBridge.notes.collectAsState()
         val runs by RunManager.runs.collectAsState()
+        val netcapActive by com.jarvisai.assistant.data.netcap.NetcapFeature.active.collectAsState()
         val netcapState by NetcapManager.state.collectAsState()
         val spaceStatus by PrivateSpace.status.collectAsState()
         val browserTabs by BrowserSessionManager.instance.tabsState.collectAsState()
 
         val activeRuns = runs.count { it.status == RunStatus.RUNNING }
-        val cards = listOf(
+        val cards = listOfNotNull(
             OverviewPageCard(
                 route = "home",
                 title = "AI Chat",
@@ -143,13 +144,13 @@ fun PageOverviewOverlay(
                 icon = Icons.Outlined.Language,
                 accent = AppColors.info
             ),
-            OverviewPageCard(
+            if (netcapActive) OverviewPageCard(
                 route = "network",
                 title = "Network Interceptor",
                 status = if (netcapState.capturing) "Capturing · ${netcapState.flows} flows" else "${netcapState.flows} recorded",
                 icon = Icons.Outlined.NetworkCheck,
                 accent = AppColors.success
-            ),
+            ) else null,
             OverviewPageCard(
                 route = "private_space",
                 title = "Private Space",

@@ -194,4 +194,34 @@ object FileExplorerApi {
             )
         )
     }
+
+    suspend fun download(path: String, dest: File, onProgress: (Long, Long) -> Unit = { _, _ -> }): FsResult = withContext(Dispatchers.IO) {
+        try {
+            transferClient.newCall(Request.Builder().url(rawUrl(path)).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext FsResult(false, error = errorOf(resp.code, resp.body?.string()))
+                val body = resp.body ?: return@withContext FsResult(false, error = "Empty response")
+                val total = body.contentLength()
+                dest.parentFile?.mkdirs()
+                val tmp = File(dest.path + ".part")
+                body.byteStream().use { input ->
+                    tmp.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var done = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            done += n
+                            onProgress(done, total)
+                        }
+                    }
+                }
+                if (dest.exists()) dest.delete()
+                if (!tmp.renameTo(dest)) return@withContext FsResult(false, error = "Could not save download")
+                FsResult(true, dest.absolutePath)
+            }
+        } catch (e: Exception) {
+            FsResult(false, error = e.message ?: "Download failed")
+        }
+    }
 }

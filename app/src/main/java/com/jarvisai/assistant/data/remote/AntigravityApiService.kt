@@ -623,6 +623,25 @@ class AntigravityApiService(
         return targetCascadeId
     }
 
+    private fun slashCommandInfoToJson(info: exa.language_server_pb.SlashCommandInfo): JSONObject = JSONObject().apply {
+        put("name", info.name)
+        if (info.model_facing_text.isNotBlank()) put("modelFacingText", info.model_facing_text)
+        if (info.type != exa.language_server_pb.SlashCommandType.SLASH_COMMAND_TYPE_UNSPECIFIED) {
+            put("type", info.type.name)
+        }
+        if (info.icon.isNotBlank()) put("icon", info.icon)
+        if (info.definition_path.isNotBlank()) put("definitionPath", info.definition_path)
+        if (info.display_name.isNotBlank()) put("displayName", info.display_name)
+        if (info.logo.isNotBlank()) put("logo", info.logo)
+        info.plugin?.let { p ->
+            put("plugin", JSONObject().apply {
+                put("name", p.name)
+                if (p.display_name.isNotBlank()) put("displayName", p.display_name)
+                if (p.logo.isNotBlank()) put("logo", p.logo)
+            })
+        }
+    }
+
     private fun buildLocalHubPromptText(
         isFreshLocalCascade: Boolean,
         isMcpOrSkillIntent: Boolean,
@@ -4288,22 +4307,67 @@ class AntigravityApiService(
                         mcpServersArr = mcpServersArr
                     )
 
-                    val hubPromptText = buildLocalHubPromptText(
-                        isFreshLocalCascade = isFreshLocalCascade,
-                        isMcpOrSkillIntent = isMcpOrSkillIntent,
-                        lowerPrompt = lowerPrompt,
-                        userPrompt = userPrompt,
-                        history = history,
-                        resolvedContext = resolvedContext,
-                        activeEditorFile = activeEditorFile,
-                        workspaceDir = workspaceDir,
-                        resolvedAttachments = resolvedAttachments
-                    )
-                    lastBuiltHubPromptText = hubPromptText
+                    val trimmedUserPrompt = userPrompt.trimStart()
+                    if (trimmedUserPrompt.startsWith("/")) {
+                        runCatching {
+                            com.jarvisai.assistant.data.remote.SlashCommandsCache.getCommands(resolvedHubUrl)
+                        }
+                    }
+                    val leading = com.jarvisai.assistant.data.remote.SlashCommandsCache.leadingCommands(userPrompt)
+                    val leadingCmdInfos: List<exa.language_server_pb.SlashCommandInfo>
+                    val promptAfterCommands: String
+                    if (leading != null) {
+                        leadingCmdInfos = leading.first
+                        promptAfterCommands = leading.second
+                    } else {
+                        val bareCompactMatch = Regex("^/compact(?=\\s|$)", RegexOption.IGNORE_CASE).find(trimmedUserPrompt)
+                        if (bareCompactMatch != null) {
+                            leadingCmdInfos = listOf(
+                                exa.language_server_pb.SlashCommandInfo(
+                                    name = com.jarvisai.assistant.data.remote.SlashCommandsCache.COMPACT,
+                                    type = exa.language_server_pb.SlashCommandType.SLASH_COMMAND_TYPE_SYSTEM
+                                )
+                            )
+                            promptAfterCommands = trimmedUserPrompt.substring(bareCompactMatch.range.last + 1).trimStart()
+                        } else {
+                            leadingCmdInfos = emptyList()
+                            promptAfterCommands = userPrompt
+                        }
+                    }
+
+                    val hubPromptText = if (leadingCmdInfos.isNotEmpty() && promptAfterCommands.isBlank()) {
+                        ""
+                    } else {
+                        buildLocalHubPromptText(
+                            isFreshLocalCascade = isFreshLocalCascade,
+                            isMcpOrSkillIntent = isMcpOrSkillIntent,
+                            lowerPrompt = lowerPrompt,
+                            userPrompt = promptAfterCommands,
+                            history = history,
+                            resolvedContext = resolvedContext,
+                            activeEditorFile = activeEditorFile,
+                            workspaceDir = workspaceDir,
+                            resolvedAttachments = resolvedAttachments
+                        )
+                    }
+                    lastBuiltHubPromptText = hubPromptText.ifBlank { userPrompt }
 
                     val itemsArray = JSONArray().apply {
-                        put(JSONObject().put("text", hubPromptText))
-                        if (activeEditorFile != null) {
+                        leadingCmdInfos.forEach { cmdInfo ->
+                            put(
+                                JSONObject().put(
+                                    "item",
+                                    JSONObject().put(
+                                        "slashCommand",
+                                        JSONObject().put("info", slashCommandInfoToJson(cmdInfo))
+                                    )
+                                )
+                            )
+                        }
+                        if (hubPromptText.isNotBlank() || leadingCmdInfos.isEmpty()) {
+                            put(JSONObject().put("text", hubPromptText))
+                        }
+                        if (activeEditorFile != null && leadingCmdInfos.isEmpty()) {
                             put(JSONObject().put("fileUri", "file://$activeEditorFile"))
                         }
                     }

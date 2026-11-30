@@ -1,215 +1,125 @@
 package com.jarvisai.assistant.ui.claude
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-
-data class ClaudePendingCommand(
-    val id: String,
-    val command: String,
-    val workingDir: String = "/data/data/com.termux/files/home",
-    val riskLevel: String = "MEDIUM" // LOW, MEDIUM, HIGH
-)
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.TravelExplore
+import androidx.compose.ui.graphics.vector.ImageVector
+import com.jarvisai.assistant.data.agent.claude.ClaudeChatBackend
+import com.jarvisai.assistant.data.agent.claude.ClaudeTranscript
+import com.jarvisai.assistant.domain.model.AgentKind
+import com.jarvisai.assistant.ui.agents.ApprovalChoice
+import com.jarvisai.assistant.ui.agents.ApprovalItem
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import com.jarvisai.assistant.i18n.L
 
 /**
- * Interactive Approval Sheet for Claude Code CLI and Subagents.
- * Intercepts destructive/system terminal executions and requests user consent.
+ * Claude's permission prompts as approval-panel items: tool approvals (allow once / always allow from Claude's
+ * suggestions / deny with feedback) and plan approval (ExitPlanMode). Questions (AskUserQuestion) go to the
+ * question panel instead.
  */
-@Composable
-fun ClaudePermissionPanel(
-    pendingCommand: ClaudePendingCommand?,
-    onApprove: (commandId: String, autoApproveSession: Boolean) -> Unit,
-    onReject: (commandId: String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    if (pendingCommand == null) return
-
-    var autoApproveForSession by remember { mutableStateOf(false) }
-
-    val riskColor = when (pendingCommand.riskLevel.uppercase()) {
-        "HIGH" -> Color(0xFFEF4444) // Red
-        "LOW" -> Color(0xFF10B981) // Green
-        else -> Color(0xFFF59E0B) // Amber
+fun claudeApprovalItems(pending: List<ClaudeTranscript.PendingPermission>, backend: ClaudeChatBackend): List<ApprovalItem> =
+    pending.map { p ->
+        if (p.toolName == "ExitPlanMode") {
+            ApprovalItem(
+                key = p.toolUseId,
+                agent = AgentKind.CLAUDE,
+                icon = Icons.Outlined.Checklist,
+                title = L.claude.permission.reviewThePlan,
+                subtitle = L.claude.permission.planMode,
+                markdown = (p.input["plan"] as? JsonPrimitive)?.contentOrNull.orEmpty().ifBlank { L.claude.permission.emptyPlan },
+                primary = ApprovalChoice(L.claude.permission.approveAutoAcceptEdits) { backend.approvePlan(p.toolUseId, "acceptEdits") },
+                secondary = listOf(ApprovalChoice(L.claude.permission.approveReviewEachEdit) { backend.approvePlan(p.toolUseId, "default") }),
+                denyLabel = L.claude.permission.keepPlanning,
+                denyPlaceholder = L.claude.permission.whatShouldChangeInThePlan,
+                onDeny = { backend.keepPlanning(p.toolUseId, it.orEmpty()) }
+            )
+        } else {
+            val (icon, title) = toolTitle(p.toolName)
+            ApprovalItem(
+                key = p.toolUseId,
+                agent = AgentKind.CLAUDE,
+                icon = icon,
+                title = title,
+                subtitle = if (p.toolName.startsWith("mcp__")) "MCP · " + p.toolName.removePrefix("mcp__").substringBefore("__") else p.toolName,
+                target = toolTarget(p.toolName, p.input, p.blockedPath),
+                preview = toolPreview(p.toolName, p.input),
+                reason = p.reason,
+                primary = ApprovalChoice(L.common.allow) { backend.approveToolAlways(p.toolUseId, -1) },
+                always = p.suggestions.orEmpty().mapIndexedNotNull { i, s ->
+                    (s as? JsonObject)?.let { ApprovalChoice(describeSuggestion(it)) { backend.approveToolAlways(p.toolUseId, i) } }
+                },
+                denyPlaceholder = L.claude.permission.tellClaudeWhatToDoInstead,
+                onDeny = { backend.rejectToolById(p.toolUseId, it) }
+            )
+        }
     }
 
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(12.dp)
-            .testTag("claude_permission_panel"),
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF111827),
-        border = BorderStroke(1.dp, riskColor.copy(alpha = 0.6f)),
-        tonalElevation = 8.dp
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            // Header Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Security,
-                        contentDescription = null,
-                        tint = riskColor,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Agent Permission Request",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
+private fun toolTitle(name: String): Pair<ImageVector, String> = when {
+    name == "Bash" -> Icons.Outlined.Terminal to L.common.runACommand
+    name == "Write" -> Icons.AutoMirrored.Outlined.NoteAdd to L.claude.permission.createAFile
+    name == "Edit" || name == "MultiEdit" -> Icons.Outlined.EditNote to L.claude.permission.editAFile
+    name == "NotebookEdit" -> Icons.Outlined.EditNote to L.claude.permission.editANotebook
+    name == "WebFetch" -> Icons.Outlined.Language to L.claude.permission.fetchAWebPage
+    name == "WebSearch" -> Icons.Outlined.TravelExplore to L.common.searchTheWeb
+    name == "Read" || name == "Glob" || name == "Grep" || name == "LS" -> Icons.Outlined.FolderOpen to L.claude.permission.readOutsideTheProject
+    name.startsWith("mcp__") -> Icons.Outlined.Extension to L.claude.permission.useName(name.substringAfterLast("__"))
+    else -> Icons.Outlined.Shield to L.claude.permission.allowName(name)
+}
 
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = riskColor.copy(alpha = 0.2f)
-                ) {
-                    Text(
-                        text = "${pendingCommand.riskLevel} RISK",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = riskColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
+private fun toolTarget(name: String, input: JsonObject, blockedPath: String?): String? = when (name) {
+    "Write", "Edit", "MultiEdit", "NotebookEdit" -> str(input, "file_path").ifBlank { str(input, "notebook_path") }.ifBlank { null }
+    "WebFetch" -> str(input, "url").ifBlank { null }
+    else -> blockedPath
+}
+
+private fun str(o: JsonObject, key: String) = (o[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
+
+private fun toolPreview(name: String, input: JsonObject): String = when (name) {
+    "Bash" -> "$ " + str(input, "command") + str(input, "description").takeIf { it.isNotBlank() }?.let { "\n# $it" }.orEmpty()
+    "Write" -> str(input, "content").lines().take(40).joinToString("\n") { "+ $it" }
+    "Edit" -> str(input, "old_string").lines().take(20).joinToString("\n") { "- $it" } + "\n" +
+        str(input, "new_string").lines().take(20).joinToString("\n") { "+ $it" }
+    "MultiEdit" -> "${(input["edits"] as? JsonArray)?.size ?: 0} edits"
+    "WebFetch" -> str(input, "prompt")
+    "WebSearch" -> str(input, "query")
+    else -> input.entries.joinToString("\n") { (k, v) -> "$k: ${shortValue(v)}" }
+}
+
+private fun shortValue(v: JsonElement): String = when (v) {
+    is JsonPrimitive -> v.contentOrNull.orEmpty().take(200)
+    else -> v.toString().take(200)
+}
+
+/** Text for one `permission_suggestions` entry. */
+private fun describeSuggestion(s: JsonObject): String {
+    val where = when (str(s, "destination")) {
+        "session" -> "for this session"
+        "localSettings" -> L.claude.permission.inThisProjectOnlyMe
+        "projectSettings" -> L.claude.permission.inThisProjectShared
+        "userSettings" -> "everywhere"
+        else -> ""
+    }
+    return when (str(s, "type")) {
+        "addRules", "replaceRules" -> {
+            val rules = (s["rules"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.joinToString(", ") { r ->
+                val content = str(r, "ruleContent")
+                if (content.isBlank()) str(r, "toolName") else "${str(r, "toolName")}($content)"
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Text(
-                text = "Claude Code wants to execute the following terminal command:",
-                fontSize = 12.sp,
-                color = Color(0xFF94A3B8)
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            // Command Box
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(8.dp),
-                color = Color(0xFF0A0E17),
-                border = BorderStroke(1.dp, Color(0xFF1E293B))
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Terminal,
-                            contentDescription = null,
-                            tint = Color(0xFF00E5FF),
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = pendingCommand.workingDir,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 10.sp,
-                            color = Color(0xFF64748B)
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "$ ${pendingCommand.command}",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF38BDF8)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Session Auto-Approve Checkbox
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Checkbox(
-                    checked = autoApproveForSession,
-                    onCheckedChange = { autoApproveForSession = it },
-                    colors = CheckboxDefaults.colors(
-                        checkedColor = Color(0xFF00E5FF),
-                        checkmarkColor = Color(0xFF0A0E17),
-                        uncheckedColor = Color(0xFF475569)
-                    )
-                )
-                Text(
-                    text = "Always allow bash commands for this session",
-                    fontSize = 12.sp,
-                    color = Color(0xFFCBD5E1)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            // Action Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = { onReject(pendingCommand.id) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFEF4444)),
-                    border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.5f))
-                ) {
-                    Icon(imageVector = Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Reject", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-
-                Button(
-                    onClick = { onApprove(pendingCommand.id, autoApproveForSession) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF))
-                ) {
-                    Icon(imageVector = Icons.Default.Check, contentDescription = null, tint = Color(0xFF0A0E17), modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Allow Once", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF0A0E17))
-                }
-            }
+            L.claude.permission.alwaysAllowRulesWhere(rules, where).trim()
         }
+        "addDirectories" -> L.claude.permission.allowAccessToValueWhere((s["directories"] as? JsonArray).orEmpty().joinToString(", ") { (it as? JsonPrimitive)?.contentOrNull.orEmpty() }, where).trim()
+        "setMode" -> L.claude.permission.switchToPermissionmodelabelWhere(permissionModeLabel(str(s, "mode")), where).trim()
+        else -> str(s, "type")
     }
 }

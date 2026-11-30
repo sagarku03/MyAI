@@ -985,6 +985,18 @@ class JarvisViewModel(
         }
 
         com.jarvisai.assistant.voice.agy.AgyVoicePreferences.init(appContext)
+        com.jarvisai.assistant.data.remote.SlashCommandsCache.requestProvider = {
+            val sid = _currentSessionId.value?.toString().orEmpty()
+            val cid = if (sid.isNotBlank()) antigravityApiService.getCascadeIdForSession(sid).orEmpty() else ""
+            val wsPath = com.jarvisai.assistant.ide.ActiveCodeEditorRegistry.currentProjectPath?.takeIf { it.isNotBlank() }
+                ?: com.jarvisai.assistant.terminal.LocalEnvironmentManager.getIsolatedProjectsDir(appContext).absolutePath
+            val modelEnum = userSettings.value.textModel.removePrefix("agy:").trim()
+            com.jarvisai.assistant.data.remote.SlashCommandsCache.Request(
+                cascadeId = cid,
+                workspaceUri = "file://$wsPath",
+                modelEnum = modelEnum
+            )
+        }
         com.jarvisai.assistant.voice.agy.AgyVoiceCall.onCallLifecycleChanged = { active ->
             if (active) {
                 offlineWakeWordManager.pauseForActiveSession()
@@ -2420,11 +2432,19 @@ class JarvisViewModel(
                         workspacePath = activeWorkspacePath,
                         sessions = chatSessions.value
                     )
-                    val (wrappedPrompt, ctxFp) = com.jarvisai.assistant.data.context.GlobalContext.wrap(
-                        chatId = "session_$sessionId",
-                        hasEarlierMessages = !isFirstTurnForSession,
-                        text = mentionEnrichedPrompt
-                    )
+                    val isCompactCmd = mentionEnrichedPrompt.trimStart().let { t ->
+                        t.equals("/compact", ignoreCase = true) || t.startsWith("/compact ", ignoreCase = true)
+                    }
+                    val (wrappedPrompt, ctxFp) = if (isCompactCmd) {
+                        mentionEnrichedPrompt to null
+                    } else {
+                        com.jarvisai.assistant.data.context.GlobalContext.wrap(
+                            chatId = "session_$sessionId",
+                            hasEarlierMessages = !isFirstTurnForSession,
+                            text = mentionEnrichedPrompt,
+                            after = true
+                        )
+                    }
                     if (ctxFp != null) {
                         com.jarvisai.assistant.data.context.GlobalContext.markSent("session_$sessionId", ctxFp)
                     }
@@ -4050,6 +4070,28 @@ class JarvisViewModel(
     // --- CHAT MANAGEMENT & CHAT<->IDE WORKSPACE AUTO-SYNC ---
     private val workspacePathPrefs by lazy {
         appContext.getSharedPreferences("jarvis_workspace_folder_paths", android.content.Context.MODE_PRIVATE)
+    }
+
+    fun activeAgyCascadeId(): String? {
+        val sid = _currentSessionId.value?.toString()
+        return (if (sid != null) antigravityApiService.getCascadeIdForSession(sid) else null)
+            ?: antigravityApiService.activeCascadeId.takeIf { it.isNotBlank() }
+    }
+
+    fun refreshSlashCommands(force: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val hubUrl = com.jarvisai.assistant.data.remote.JarvisHubConfig.getLanguageServiceUrl(appContext)
+                if (force) com.jarvisai.assistant.data.remote.SlashCommandsCache.refresh(hubUrl)
+                else com.jarvisai.assistant.data.remote.SlashCommandsCache.getCommands(hubUrl)
+            }
+        }
+    }
+
+    fun compactActiveAgyConversation(trailingPrompt: String = "") {
+        val suffix = trailingPrompt.trim()
+        val fullCommand = if (suffix.isBlank()) "/compact" else "/compact $suffix"
+        sendChatMessage(fullCommand)
     }
 
     fun selectWorkspaceDirectory(dir: java.io.File?) {

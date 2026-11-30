@@ -189,6 +189,17 @@ suspend fun saveChatImageToGallery(
  */
 @Composable
 fun FullScreenImageDialog(
+    imageUrl: String,
+    title: String = "",
+    onDismiss: () -> Unit
+) = FullScreenImageDialog(
+    imageSource = imageUrl,
+    title = title,
+    onDismiss = onDismiss
+)
+
+@Composable
+fun FullScreenImageDialog(
     imageSource: String,
     title: String = "",
     onDismiss: () -> Unit

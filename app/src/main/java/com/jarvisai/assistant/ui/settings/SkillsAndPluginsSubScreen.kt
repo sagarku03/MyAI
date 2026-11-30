@@ -117,6 +117,7 @@ fun SkillsAndPluginsSubScreen(
     var selectedSkillForDetail by remember { mutableStateOf<SkillDefinitionDto?>(null) }
     var showGitHubInstaller by remember { mutableStateOf<Boolean?>(null) } // false = skill, true = plugin
     var showPluginReposSheet by remember { mutableStateOf(false) }
+    var showAgySkillsDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         SkillsAndPluginsManager.refreshSkills(context)
@@ -214,6 +215,7 @@ fun SkillsAndPluginsSubScreen(
                     onFilterChange = { SkillsAndPluginsManager.setSkillsFilterScope(it) },
                     onRefresh = { scope.launch { SkillsAndPluginsManager.refreshSkills(context) } },
                     onAddFromGitHub = { showGitHubInstaller = false },
+                    onOpenAgySkills = { showAgySkillsDialog = true },
                     onOpenSkill = { selectedSkillForDetail = it },
                     onDeleteSkill = { s -> scope.launch { SkillsAndPluginsManager.deleteSkill(context, s) } }
                 )
@@ -293,6 +295,18 @@ fun SkillsAndPluginsSubScreen(
             }
         }
     }
+
+    if (showAgySkillsDialog) {
+        AgentSkillsDialog(
+            agent = com.jarvisai.assistant.domain.model.AgentKind.AGY,
+            accent = AgySettingsColors.GeminiBlue,
+            title = "Agent Skills (Global & Project)",
+            onDismiss = {
+                showAgySkillsDialog = false
+                scope.launch { SkillsAndPluginsManager.refreshSkills(context) }
+            }
+        )
+    }
 }
 
 @Composable
@@ -303,6 +317,7 @@ private fun SkillsListTab(
     onFilterChange: (String) -> Unit,
     onRefresh: () -> Unit,
     onAddFromGitHub: () -> Unit,
+    onOpenAgySkills: () -> Unit = {},
     onOpenSkill: (SkillDefinitionDto) -> Unit,
     onDeleteSkill: (SkillDefinitionDto) -> Unit
 ) {
@@ -341,15 +356,27 @@ private fun SkillsListTab(
             }
         }
 
-        OutlinedButton(
-            onClick = onAddFromGitHub,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("add_skill_github_btn"),
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, AgySettingsColors.GeminiBlue.copy(alpha = 0.45f))
-        ) {
-            Icon(Icons.Default.Code, contentDescription = null, tint = AgySettingsColors.GeminiBlue, modifier = Modifier.size(17.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Install Skill from GitHub (owner/repo)", fontSize = 13.sp, color = AgySettingsColors.GeminiBlue, fontWeight = FontWeight.SemiBold)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = onAddFromGitHub,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("add_skill_github_btn"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, AgySettingsColors.GeminiBlue.copy(alpha = 0.45f))
+            ) {
+                Icon(Icons.Default.Code, contentDescription = null, tint = AgySettingsColors.GeminiBlue, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("GitHub Install", fontSize = 12.5.sp, color = AgySettingsColors.GeminiBlue, fontWeight = FontWeight.SemiBold)
+            }
+            OutlinedButton(
+                onClick = onOpenAgySkills,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("manage_agy_skills_btn"),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, AgySettingsColors.GeminiPurple.copy(alpha = 0.45f))
+            ) {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = AgySettingsColors.GeminiPurple, modifier = Modifier.size(17.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Catalog & CLI", fontSize = 12.5.sp, color = AgySettingsColors.GeminiPurple, fontWeight = FontWeight.SemiBold)
+            }
         }
 
         if (filtered.isEmpty()) {

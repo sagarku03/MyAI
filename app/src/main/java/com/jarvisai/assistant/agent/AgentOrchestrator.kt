@@ -163,6 +163,78 @@ object AgentOrchestrator {
                 val isOpenCode = normalizedType == "opencode"
                 val isCodex = normalizedType == "codex" || normalizedType == "codex_cli"
 
+                // Prefer the live bridge WebSocket/RPC backends (Claude/Codex/OpenCode) when available
+                if ((isClaude || isOpenCode || isCodex) && ctx != null &&
+                    com.jarvisai.assistant.data.agent.CodingAgentBackends.init(ctx) &&
+                    com.jarvisai.assistant.terminal.LocalServerManager.status.value is com.jarvisai.assistant.terminal.LocalServerStatus.Running
+                ) {
+                    val domainKind = when {
+                        isClaude -> com.jarvisai.assistant.domain.model.AgentKind.CLAUDE
+                        isCodex -> com.jarvisai.assistant.domain.model.AgentKind.CODEX
+                        else -> com.jarvisai.assistant.domain.model.AgentKind.OPENCODE
+                    }
+                    val domainBackend = when (domainKind) {
+                        com.jarvisai.assistant.domain.model.AgentKind.CLAUDE -> com.jarvisai.assistant.data.agent.CodingAgentBackends.claudeBackend
+                        com.jarvisai.assistant.domain.model.AgentKind.CODEX -> com.jarvisai.assistant.data.agent.CodingAgentBackends.codexBackend
+                        com.jarvisai.assistant.domain.model.AgentKind.OPENCODE -> com.jarvisai.assistant.data.agent.CodingAgentBackends.openCodeBackend
+                        com.jarvisai.assistant.domain.model.AgentKind.AGY -> null
+                    }
+                    if (domainBackend != null) {
+                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                            com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(
+                                kind = domainKind,
+                                workspacePath = resolvedDir,
+                                forceNewChat = true
+                            )
+                            com.jarvisai.assistant.data.agent.CodingAgentBackends.sendMessage(domainKind, prompt)
+                        }
+                        var step = 1
+                        val startWait = System.currentTimeMillis()
+                        var sawStreaming = false
+                        while (System.currentTimeMillis() - startWait < 240_000L) {
+                            kotlinx.coroutines.delay(500L)
+                            val streamingNow = domainBackend.isStreaming.value
+                            if (streamingNow) sawStreaming = true
+                            val latestAssistant = domainBackend.messages.value.lastOrNull {
+                                it.role == com.jarvisai.assistant.domain.model.MessageRole.ASSISTANT
+                            }
+                            val err = domainBackend.conversationError.value
+                            if (!err.isNullOrBlank()) {
+                                updateTaskStatus(
+                                    taskId = task.id,
+                                    status = AgentTaskStatus.FAILED,
+                                    tool = "BRIDGE_ERROR",
+                                    summary = err,
+                                    step = 10
+                                )
+                                return@launch
+                            }
+                            if (latestAssistant != null) {
+                                step = (step + 1).coerceAtMost(9)
+                                val toolLabel = latestAssistant.toolCalls.lastOrNull()?.name ?: if (streamingNow) "STREAMING" else "DONE"
+                                val preview = latestAssistant.content.ifBlank { latestAssistant.thoughtText.orEmpty() }
+                                updateTaskStatus(
+                                    taskId = task.id,
+                                    status = AgentTaskStatus.RUNNING,
+                                    tool = toolLabel,
+                                    summary = preview.takeLast(1200),
+                                    step = step
+                                )
+                            }
+                            if ((sawStreaming || latestAssistant != null) && !streamingNow && System.currentTimeMillis() - startWait > 1_200L) {
+                                updateTaskStatus(
+                                    taskId = task.id,
+                                    status = AgentTaskStatus.COMPLETED,
+                                    tool = "DONE",
+                                    summary = latestAssistant?.content?.ifBlank { "Task completed via ${domainKind.name}." } ?: "Task completed via ${domainKind.name}.",
+                                    step = 10
+                                )
+                                return@launch
+                            }
+                        }
+                    }
+                }
+
                 val cliBinary = if (ctx != null && (isClaude || isOpenCode || isCodex)) {
                     val binName = when {
                         isOpenCode -> "opencode"
@@ -184,7 +256,7 @@ object AgentOrchestrator {
                 val execCommand = when {
                     isClaude && cliBinary != null -> "'${cliBinary.absolutePath}' -p '$cleanPrompt' --dangerously-skip-permissions 2>&1 || '${cliBinary.absolutePath}' '$cleanPrompt' 2>&1"
                     isOpenCode && cliBinary != null -> "'${cliBinary.absolutePath}' run '$cleanPrompt' 2>&1"
-                    isCodex && cliBinary != null -> "'${cliBinary.absolutePath}' --approval-mode full-auto -q '$cleanPrompt' 2>&1"
+                    isCodex && cliBinary != null -> "'${cliBinary.absolutePath}' exec --full-auto --json '$cleanPrompt' 2>&1 || '${cliBinary.absolutePath}' exec '$cleanPrompt' 2>&1"
                     else -> cleanPrompt
                 }
 

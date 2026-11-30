@@ -59,6 +59,24 @@ class AndroidLocalBridgeServer private constructor() {
         McpEcosystemBridge.init(ctx)
     }
 
+    suspend fun callMcpInProcess(context: Context, serverName: String, request: JSONObject): JSONObject? {
+        val path = when (serverName) {
+            "browser_mcp", "agentra-browser-mcp", "jarvis-browser-mcp" -> "/browser"
+            "terminal_mcp" -> "/terminal"
+            "android_mcp", "agentra-android-mcp", "jarvis-android-mcp" -> "/android"
+            "notes_mcp" -> "/notes"
+            "theme_mcp" -> "/theme"
+            "language_mcp" -> "/language"
+            "network_mcp" -> "/network"
+            "filesystem" -> "/filesystem"
+            "google_flow_mcp" -> "/flow"
+            else -> return null
+        }
+        if (appContext == null) attachContextForTest(context)
+        val raw = processRpcJson(path, request.toString()) ?: return null
+        return runCatching { JSONObject(raw) }.getOrNull()
+    }
+
     fun start(context: Context, port: Int = com.jarvisai.assistant.data.remote.JarvisHubConfig.ISOLATED_MCP_PORT) {
         val ctx = context.applicationContext
         appContext = ctx
@@ -540,6 +558,12 @@ class AndroidLocalBridgeServer private constructor() {
     }
 
     internal fun processRpcJson(path: String, body: String): String? {
+        if (path.substringBefore('?').equals("/network", ignoreCase = true)) {
+            val ctx = appContext ?: return createJsonRpcError(JSONObject.NULL, -32000, "Context unavailable")
+            return runBlocking {
+                com.jarvisai.assistant.data.netcap.NetcapManager.proxyMcp(ctx, "POST", body).third
+            }
+        }
         val trimmed = body.trim()
         if (trimmed.isEmpty()) {
             return createJsonRpcError(JSONObject.NULL, -32700, "Parse error: Empty body")
@@ -594,6 +618,7 @@ class AndroidLocalBridgeServer private constructor() {
                             lowerPath.contains("android") -> "android_mcp"
                             lowerPath.contains("language") -> "language_mcp"
                             lowerPath.contains("network") -> "network_mcp"
+                            lowerPath.contains("mini_app_developer") -> "mini_app_developer_mcp"
                             else -> "AgentraEmbeddedMcp"
                         }
                         val res = JSONObject().apply {
@@ -603,6 +628,8 @@ class AndroidLocalBridgeServer private constructor() {
                                 put("instructions", com.jarvisai.assistant.browser.mcp.BrowserMcp.INSTRUCTIONS + reaNote)
                             } else if (lowerPath.contains("language")) {
                                 put("instructions", com.jarvisai.assistant.i18n.LanguageMcp.INSTRUCTIONS)
+                            } else if (lowerPath.contains("mini_app_developer")) {
+                                put("instructions", com.jarvisai.assistant.ui.miniapps.MiniAppDevMcp.INSTRUCTIONS)
                             } else if (isExtDevEndpoint) {
                                 put(
                                     "instructions",
@@ -701,6 +728,20 @@ class AndroidLocalBridgeServer private constructor() {
         }
     }
 
+    private fun listNetworkMcpTools(): JSONArray {
+        val ctx = appContext ?: return JSONArray()
+        return runBlocking {
+            runCatching {
+                val (_, _, text) = com.jarvisai.assistant.data.netcap.NetcapManager.proxyMcp(
+                    ctx,
+                    "POST",
+                    """{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"""
+                )
+                JSONObject(text).optJSONObject("result")?.optJSONArray("tools") ?: JSONArray()
+            }.getOrDefault(JSONArray())
+        }
+    }
+
     private fun listToolsForPath(path: String): JSONArray {
         val clean = path.lowercase()
         fun appendUnique(dest: JSONArray, seen: MutableSet<String>, src: JSONArray) {
@@ -732,6 +773,7 @@ class AndroidLocalBridgeServer private constructor() {
             clean.contains("notes") -> NotesMcpBridge.listTools()
             clean.contains("theme") -> ThemeMcpBridge.listTools()
             clean.contains("language") -> com.jarvisai.assistant.i18n.LanguageMcp.tools()
+            clean.contains("network") -> listNetworkMcpTools()
             clean.contains("skills") || clean.contains("plugins") -> McpEcosystemBridge.listAuthoringAndManagementTools()
             clean.contains("extension_developer") -> {
                 val combined = JSONArray()
@@ -743,7 +785,13 @@ class AndroidLocalBridgeServer private constructor() {
                 appendUnique(combined, seen, McpEcosystemBridge.listAuthoringAndManagementTools())
                 combined
             }
-            clean.contains("mini_app_developer") -> listMiniAppDeveloperTools()
+            clean.contains("mini_app_developer") -> {
+                val combined = JSONArray()
+                val seen = mutableSetOf<String>()
+                appendUnique(combined, seen, com.jarvisai.assistant.ui.miniapps.MiniAppDevMcp.tools())
+                appendUnique(combined, seen, listMiniAppDeveloperTools())
+                combined
+            }
             clean.contains("/extension/") -> listExtensionSpecificTools(path.substringAfter("/extension/").trim('/'))
             else -> {
                 val combined = JSONArray()
@@ -794,6 +842,10 @@ class AndroidLocalBridgeServer private constructor() {
                 com.jarvisai.assistant.browser.WebViewExtensionDeveloper.call(ctx, toolName, args)
             }
             toolName.startsWith("ext_dev_") -> callExtensionDeveloperTool(toolName, args)
+            toolName.startsWith("miniapp_") -> {
+                val ctx = appContext ?: return JSONObject().put("error", "Context unavailable")
+                com.jarvisai.assistant.ui.miniapps.MiniAppDevMcp.call(ctx, toolName, args)
+            }
             toolName.startsWith("mini_app_") -> callMiniAppDeveloperTool(toolName, args)
             path.contains("/extension/") -> {
                 val extId = path.substringAfter("/extension/").trim('/')

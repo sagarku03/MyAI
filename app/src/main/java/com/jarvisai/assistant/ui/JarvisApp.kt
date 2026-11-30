@@ -589,6 +589,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 termuxDiagnosticsRefresh++
+                com.jarvisai.assistant.data.agent.CodingAgentBackends.onAppForegrounded()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -705,6 +706,37 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                     activeScreen = "network"
                 }
                 com.jarvisai.assistant.ui.netcap.NetFloating.pageShown()
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        com.jarvisai.assistant.ui.netcap.NetHandoff.req.collect { req ->
+            when (req) {
+                is com.jarvisai.assistant.ui.netcap.NetHandoff.Req.Ide -> {
+                    val file = File(req.path)
+                    if (file.exists()) {
+                        hasEverOpenedIde = true
+                        selectedIdeFile = file
+                        com.jarvisai.assistant.terminal.WorkspaceSyncManager.requestOpenFileInIde(file.absolutePath)
+                        previousActiveScreen = activeScreen
+                        activeScreen = "ide"
+                    }
+                    com.jarvisai.assistant.ui.netcap.NetHandoff.consume()
+                }
+                is com.jarvisai.assistant.ui.netcap.NetHandoff.Req.AskAi -> {
+                    promptInput = req.text
+                    previousActiveScreen = activeScreen
+                    activeScreen = "home"
+                    com.jarvisai.assistant.ui.netcap.NetHandoff.consume()
+                }
+                is com.jarvisai.assistant.ui.netcap.NetHandoff.Req.Settings -> {
+                    if (req.cert) com.jarvisai.assistant.ui.netcap.NetSettingsJump.toCert()
+                    settingsInitialSection = com.jarvisai.assistant.ui.settings.SettingsSection.NETCAP
+                    previousActiveScreen = activeScreen
+                    activeScreen = "settings"
+                    com.jarvisai.assistant.ui.netcap.NetHandoff.consume()
+                }
+                null -> Unit
             }
         }
     }
@@ -922,6 +954,23 @@ fun JarvisApp(viewModel: JarvisViewModel) {
     }
 
     val isAntigravityActive = settings.llmProvider == com.jarvisai.assistant.model.LLMProvider.ANTIGRAVITY
+    val activeCodingKind = when (localTerminalAgentOverride) {
+        "Claude Code" -> com.jarvisai.assistant.domain.model.AgentKind.CLAUDE
+        "Codex" -> com.jarvisai.assistant.domain.model.AgentKind.CODEX
+        "OpenCode" -> com.jarvisai.assistant.domain.model.AgentKind.OPENCODE
+        else -> null
+    }
+    val isCodingAgentActive = activeCodingKind != null
+    var showCodingAgentModelSheet by rememberSaveable { mutableStateOf(false) }
+    var showCloudPreviewDialog by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        com.jarvisai.assistant.data.agent.CodingAgentBackends.init(context)
+    }
+    LaunchedEffect(promptInput.startsWith("/"), isAntigravityActive, isCodingAgentActive, currentSessionId) {
+        if (promptInput.startsWith("/") && isAntigravityActive && !isCodingAgentActive) {
+            viewModel.refreshSlashCommands(force = false)
+        }
+    }
     var showAntigravityInboxSheet by rememberSaveable { mutableStateOf(false) }
     var showAntigravityRulesSheet by rememberSaveable { mutableStateOf(false) }
     var antigravityRulesRevision by remember { mutableIntStateOf(0) }
@@ -1097,6 +1146,10 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                     isAntigravityLoggedIn = isAntigravityLoggedIn,
                     antigravityUserEmail = antigravityUserEmail,
                     onSessionClick = { id ->
+                        localTerminalAgentOverride = null
+                        com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(
+                            com.jarvisai.assistant.domain.model.AgentKind.AGY
+                        )
                         viewModel.selectChatSession(id)
                         activeScreen = "home"
                     },
@@ -1135,7 +1188,15 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                     onNewChatClick = {
                         promptInput = ""
                         pendingAttachments = emptyList()
-                        viewModel.startNewChat()
+                        if (activeCodingKind != null) {
+                            com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(
+                                kind = activeCodingKind,
+                                workspacePath = activeWorkspacePath,
+                                forceNewChat = true
+                            )
+                        } else {
+                            viewModel.startNewChat()
+                        }
                         activeScreen = "home"
                     },
                     onNewChatInFolder = { folder ->
@@ -1286,7 +1347,15 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                             onNewChatClick = {
                                 promptInput = ""
                                 pendingAttachments = emptyList()
-                                viewModel.startNewChat()
+                                if (activeCodingKind != null) {
+                                    com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(
+                                        kind = activeCodingKind,
+                                        workspacePath = activeWorkspacePath,
+                                        forceNewChat = true
+                                    )
+                                } else {
+                                    viewModel.startNewChat()
+                                }
                                 activeScreen = "home"
                             },
                             onSelectFolder = { folder ->
@@ -1301,6 +1370,9 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                             onSelectWorkspace = { dir ->
                                 activeWorkspaceName = dir.name
                                 viewModel.selectWorkspaceDirectory(dir)
+                                activeCodingKind?.let { kind ->
+                                    com.jarvisai.assistant.data.agent.CodingAgentBackends.setWorkspacePath(kind, dir.absolutePath)
+                                }
                                 workspacesRefreshKey++
                             },
                             onOpenWorkspaceSelector = {
@@ -1443,9 +1515,57 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                             viewModel.logoutAntigravity()
                                             Toast.makeText(context, "Signed out of Antigravity session", Toast.LENGTH_SHORT).show()
                                         }
-                                        "/clear" -> {
+                                        "/clear", "/new" -> {
                                             promptInput = ""
-                                            viewModel.startNewChat()
+                                            if (activeCodingKind != null) {
+                                                com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(
+                                                    kind = activeCodingKind,
+                                                    workspacePath = activeWorkspacePath,
+                                                    forceNewChat = true
+                                                )
+                                            } else {
+                                                viewModel.startNewChat()
+                                            }
+                                        }
+                                        "/compact" -> {
+                                            promptInput = ""
+                                            if (activeCodingKind == com.jarvisai.assistant.domain.model.AgentKind.CODEX) {
+                                                com.jarvisai.assistant.data.agent.CodingAgentBackends.codexBackend.compact()
+                                            } else if (activeCodingKind != null) {
+                                                com.jarvisai.assistant.data.agent.CodingAgentBackends.sendMessage(activeCodingKind, "/compact")
+                                            } else {
+                                                viewModel.compactActiveAgyConversation()
+                                            }
+                                        }
+                                        "/preview" -> {
+                                            promptInput = ""
+                                            showCloudPreviewDialog = true
+                                        }
+                                        "/context" -> {
+                                            promptInput = ""
+                                            if (activeCodingKind == com.jarvisai.assistant.domain.model.AgentKind.CLAUDE) {
+                                                com.jarvisai.assistant.data.agent.CodingAgentBackends.dispatchComposerInput(
+                                                    kind = com.jarvisai.assistant.domain.model.AgentKind.CLAUDE,
+                                                    cleanPrompt = "/context",
+                                                    attachments = emptyList()
+                                                )
+                                            } else {
+                                                val sid = currentSessionId
+                                                val msgCount = currentMessages.size
+                                                Toast.makeText(
+                                                    context,
+                                                    "Context · ${msgCount} msgs · Model ${activeModelName}",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        }
+                                        "/model", "/models" -> {
+                                            promptInput = ""
+                                            if (activeCodingKind != null) {
+                                                showCodingAgentModelSheet = true
+                                            } else {
+                                                promptInput = "/model "
+                                            }
                                         }
                                         "/terminal" -> {
                                             promptInput = ""
@@ -1624,12 +1744,14 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                     when {
                                         modelId.startsWith("ollama:", ignoreCase = true) -> {
                                             localTerminalAgentOverride = null
+                                            com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(com.jarvisai.assistant.domain.model.AgentKind.AGY)
                                             viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.OLLAMA_LOCAL)
                                             viewModel.updateTextModel(modelId)
                                             orchestrator.agentOrchestrator.selectAgent(ActiveCodingAgent.GEMINI_DIRECT)
                                         }
                                         modelId.startsWith("cactus:", ignoreCase = true) -> {
                                             localTerminalAgentOverride = null
+                                            com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(com.jarvisai.assistant.domain.model.AgentKind.AGY)
                                             viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.CACTUS_LOCAL)
                                             viewModel.updateTextModel(modelId)
                                             com.jarvisai.assistant.cactus.CactusNativeRuntime.updateConfig(context) {
@@ -1639,31 +1761,49 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                         }
                                         modelId == "antigravity-agent" -> {
                                             localTerminalAgentOverride = null
+                                            com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(com.jarvisai.assistant.domain.model.AgentKind.AGY)
                                             viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.ANTIGRAVITY)
                                             val recId = antigravityModels.firstOrNull { it.isRecommended }?.id ?: "orchestrator-carbon"
                                             viewModel.updateTextModel("agy:$recId")
-                                            orchestrator.agentOrchestrator.selectAgent(ActiveCodingAgent.ANTIGRAVITY_GRPC)
+                                            orchestrator.agentOrchestrator.selectAgentKind(com.jarvisai.assistant.agent.AgentKind.AGY)
                                         }
                                         modelId == "claude-code-cli" -> {
                                             localTerminalAgentOverride = "Claude Code"
-                                            orchestrator.agentOrchestrator.selectAgent(ActiveCodingAgent.CLAUDE_CODE)
+                                            com.jarvisai.assistant.data.agent.CodingAgentBackends.init(context)
+                                            com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(
+                                                kind = com.jarvisai.assistant.domain.model.AgentKind.CLAUDE,
+                                                workspacePath = activeWorkspacePath
+                                            )
+                                            orchestrator.agentOrchestrator.selectAgentKind(com.jarvisai.assistant.agent.AgentKind.CLAUDE)
                                         }
                                         modelId == "opencode-router" -> {
                                             localTerminalAgentOverride = "OpenCode"
-                                            orchestrator.agentOrchestrator.selectAgent(ActiveCodingAgent.OPEN_CODE)
+                                            com.jarvisai.assistant.data.agent.CodingAgentBackends.init(context)
+                                            com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(
+                                                kind = com.jarvisai.assistant.domain.model.AgentKind.OPENCODE,
+                                                workspacePath = activeWorkspacePath
+                                            )
+                                            orchestrator.agentOrchestrator.selectAgentKind(com.jarvisai.assistant.agent.AgentKind.OPENCODE)
                                         }
                                         modelId == "codex-cli-agent" -> {
                                             localTerminalAgentOverride = "Codex"
-                                            orchestrator.agentOrchestrator.selectAgent(ActiveCodingAgent.CODEX_CLI)
+                                            com.jarvisai.assistant.data.agent.CodingAgentBackends.init(context)
+                                            com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(
+                                                kind = com.jarvisai.assistant.domain.model.AgentKind.CODEX,
+                                                workspacePath = activeWorkspacePath
+                                            )
+                                            orchestrator.agentOrchestrator.selectAgentKind(com.jarvisai.assistant.agent.AgentKind.CODEX)
                                         }
                                         modelId.startsWith("agy:") -> {
                                             localTerminalAgentOverride = null
+                                            com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(com.jarvisai.assistant.domain.model.AgentKind.AGY)
                                             viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.ANTIGRAVITY)
                                             viewModel.updateTextModel(modelId)
-                                            orchestrator.agentOrchestrator.selectAgent(ActiveCodingAgent.GEMINI_DIRECT)
+                                            orchestrator.agentOrchestrator.selectAgentKind(com.jarvisai.assistant.agent.AgentKind.AGY)
                                         }
                                         modelId == "gemini-3.8-live" || modelId == "gemini-3.8-live-extended-thinking" -> {
                                             localTerminalAgentOverride = null
+                                            com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(com.jarvisai.assistant.domain.model.AgentKind.AGY)
                                             viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.GEMINI_API)
                                             viewModel.updateVoiceModel(modelId)
                                             viewModel.updateTextModel(modelId)
@@ -1671,6 +1811,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                         }
                                         else -> {
                                             localTerminalAgentOverride = null
+                                            com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(com.jarvisai.assistant.domain.model.AgentKind.AGY)
                                             viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.GEMINI_API)
                                             viewModel.updateTextModel(modelId)
                                             orchestrator.agentOrchestrator.selectAgent(ActiveCodingAgent.GEMINI_DIRECT)
@@ -1683,8 +1824,15 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 isDictating = isDictating,
                                 dictationAudioLevel = dictationAudioLevel,
                                 hasAttachments = pendingAttachments.isNotEmpty(),
-                                isGenerating = isChatLoading || isAgenticLoopRunning || isWorkflowRunning,
-                                onStopClick = { viewModel.stopChatGeneration() },
+                                isGenerating = isChatLoading || isAgenticLoopRunning || isWorkflowRunning ||
+                                    (activeCodingKind != null && com.jarvisai.assistant.data.agent.CodingAgentBackends.isStreaming(activeCodingKind)),
+                                onStopClick = {
+                                    if (activeCodingKind != null) {
+                                        com.jarvisai.assistant.data.agent.CodingAgentBackends.stopStreaming(activeCodingKind)
+                                    } else {
+                                        viewModel.stopChatGeneration()
+                                    }
+                                },
                                 onSendClick = {
                                     if (isDictating) {
                                         dictationController.stopDictation(commitPendingPartial = true)
@@ -1695,7 +1843,49 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                         promptInput = ""
                                         pendingAttachments = emptyList()
                                         when {
+                                            activeCodingKind != null -> {
+                                                val domainAttachments = attachedNow.map { att ->
+                                                    com.jarvisai.assistant.domain.model.ChatAttachment(
+                                                        id = att.id,
+                                                        name = att.displayName,
+                                                        path = att.uriString,
+                                                        isImage = att.kind == com.jarvisai.assistant.model.AttachmentKind.IMAGE,
+                                                        isAudio = false,
+                                                        localUri = att.uriString,
+                                                        size = att.sizeBytes,
+                                                        mimeType = att.mimeType
+                                                    )
+                                                }
+                                                when (
+                                                    com.jarvisai.assistant.data.agent.CodingAgentBackends.dispatchComposerInput(
+                                                        kind = activeCodingKind,
+                                                        cleanPrompt = cleanPrompt,
+                                                        attachments = domainAttachments,
+                                                        onToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+                                                    )
+                                                ) {
+                                                    com.jarvisai.assistant.data.agent.CodingAgentBackends.ComposerSlashAction.OPEN_MODEL_SHEET ->
+                                                        showCodingAgentModelSheet = true
+                                                    com.jarvisai.assistant.data.agent.CodingAgentBackends.ComposerSlashAction.OPEN_CLAUDE_SETTINGS -> {
+                                                        settingsInitialSection = com.jarvisai.assistant.ui.settings.SettingsSection.CLAUDE
+                                                        activeScreen = "settings"
+                                                    }
+                                                    com.jarvisai.assistant.data.agent.CodingAgentBackends.ComposerSlashAction.OPEN_CODEX_SETTINGS -> {
+                                                        settingsInitialSection = com.jarvisai.assistant.ui.settings.SettingsSection.CODEX
+                                                        activeScreen = "settings"
+                                                    }
+                                                    com.jarvisai.assistant.data.agent.CodingAgentBackends.ComposerSlashAction.OPEN_OPENCODE_SETTINGS -> {
+                                                        settingsInitialSection = com.jarvisai.assistant.ui.settings.SettingsSection.OPENCODE
+                                                        activeScreen = "settings"
+                                                    }
+                                                    com.jarvisai.assistant.data.agent.CodingAgentBackends.ComposerSlashAction.HANDLED -> Unit
+                                                }
+                                            }
                                             attachedNow.isEmpty() && cleanPrompt == "/clear" -> viewModel.startNewChat()
+                                            attachedNow.isEmpty() && (cleanPrompt == "/compact" || cleanPrompt.startsWith("/compact ")) -> {
+                                                viewModel.compactActiveAgyConversation(cleanPrompt.removePrefix("/compact").trim())
+                                            }
+                                            attachedNow.isEmpty() && cleanPrompt == "/preview" -> showCloudPreviewDialog = true
                                             attachedNow.isEmpty() && cleanPrompt == "/resume" -> showAntigravityInboxSheet = true
                                             attachedNow.isEmpty() && (cleanPrompt == "/rewind" || cleanPrompt == "/undo") -> {
                                                 val rewound = viewModel.rewindLastTurn()
@@ -2033,6 +2223,26 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 }
                             }
 
+                                if (activeCodingKind != null) {
+                                    com.jarvisai.assistant.ui.agents.CodingAgentChatPane(
+                                        agent = activeCodingKind,
+                                        onPrefillPrompt = { restored -> promptInput = restored },
+                                        onOpenSettingsSection = { section ->
+                                            settingsInitialSection = section
+                                            previousActiveScreen = activeScreen
+                                            activeScreen = "settings"
+                                        },
+                                        onOpenLocalServerLogs = { showLocalServerLogsDialog = true },
+                                        onOpenWorkspaceSelector = {
+                                            workspacesRefreshKey++
+                                            showWorkspaceSelectorModal = true
+                                        },
+                                        showModelSheet = showCodingAgentModelSheet,
+                                        onDismissModelSheet = { showCodingAgentModelSheet = false },
+                                        onOpenModelSheet = { showCodingAgentModelSheet = true },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
                                 if (timelineItems.isEmpty() && agenticStepLogs.isEmpty() && currentTurnThought.isNullOrBlank() && currentTurnToolCalls.isEmpty() && streamingPartial.isNullOrBlank() && !isChatLoading) {
                                     // AntiGem-Style Minimalist Centered Idle View
                                     Column(
@@ -2733,6 +2943,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                          }
                                     }
                                 }
+                                }
                         }
 
                         // 2. PERSISTENT SORA IDE STAGE LAYER
@@ -2866,10 +3077,20 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                         previousActiveScreen = activeScreen
                                         activeScreen = "home"
                                     },
-                                    onOpenSettings = {
+                                    onOpenSettings = { cert ->
+                                        if (cert) com.jarvisai.assistant.ui.netcap.NetSettingsJump.toCert()
                                         settingsInitialSection = com.jarvisai.assistant.ui.settings.SettingsSection.NETCAP
                                         previousActiveScreen = activeScreen
                                         activeScreen = "settings"
+                                    },
+                                    onMinimize = { explicit ->
+                                        (context as? android.app.Activity)?.let { act ->
+                                            com.jarvisai.assistant.ui.netcap.NetFloating.minimize(
+                                                act,
+                                                com.jarvisai.assistant.ui.netcap.NetHostKind.MAIN,
+                                                explicit
+                                            )
+                                        }
                                     }
                                 )
                             }
@@ -3066,6 +3287,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                         val cleanOllama = rawOllamaModel.trim().ifBlank { "llama3.2" }
                                         activeModelName = "Ollama • $cleanOllama"
                                         localTerminalAgentOverride = null
+                                        com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(com.jarvisai.assistant.domain.model.AgentKind.AGY)
                                         viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.OLLAMA_LOCAL)
                                         viewModel.updateTextModel("ollama:$cleanOllama")
                                     }
@@ -3086,6 +3308,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                     onSelectCactusChatModel = { modelId, displayName ->
                                         activeModelName = displayName
                                         localTerminalAgentOverride = null
+                                        com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(com.jarvisai.assistant.domain.model.AgentKind.AGY)
                                         viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.CACTUS_LOCAL)
                                         viewModel.updateTextModel(modelId)
                                     }
@@ -3098,6 +3321,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                     onSelectCactusChatModel = { modelId, displayName ->
                                         activeModelName = displayName
                                         localTerminalAgentOverride = null
+                                        com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(com.jarvisai.assistant.domain.model.AgentKind.AGY)
                                         viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.CACTUS_LOCAL)
                                         viewModel.updateTextModel(modelId)
                                     }
@@ -3410,6 +3634,9 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                 onSelectWorkspace = { dir ->
                     activeWorkspaceName = dir.name
                     viewModel.selectWorkspaceDirectory(dir)
+                    activeCodingKind?.let { kind ->
+                        com.jarvisai.assistant.data.agent.CodingAgentBackends.setWorkspacePath(kind, dir.absolutePath)
+                    }
                     workspacesRefreshKey++
                 },
                 onOpenFolderBrowser = { showProjectFolderBrowser = true },
@@ -3476,6 +3703,14 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                 )
             }
 
+            com.jarvisai.assistant.ui.cloud.CloudPreviewOverlayHost(
+                showChooser = showCloudPreviewDialog,
+                conversationId = viewModel.activeAgyCascadeId().orEmpty(),
+                currentMessages = currentMessages,
+                onDismissChooser = { showCloudPreviewDialog = false },
+                onToastError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
+            )
+
             com.jarvisai.assistant.ui.components.AntigravityAuthDialogHost(
                 visible = showAntigravityLoginDialog,
                 viewModel = viewModel,
@@ -3483,10 +3718,11 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                 currentThinkingLevel = currentThinkingPreference.level,
                 onSelectModel = { modelInfo ->
                     localTerminalAgentOverride = null
+                    com.jarvisai.assistant.data.agent.CodingAgentBackends.selectAgentBackend(com.jarvisai.assistant.domain.model.AgentKind.AGY)
                     activeModelName = "☁️ Antigravity • ${modelInfo.displayName}"
                     viewModel.updateLlmProvider(com.jarvisai.assistant.model.LLMProvider.ANTIGRAVITY)
                     viewModel.updateTextModel("agy:${modelInfo.id}")
-                    orchestrator.agentOrchestrator.selectAgent(ActiveCodingAgent.GEMINI_DIRECT)
+                    orchestrator.agentOrchestrator.selectAgentKind(com.jarvisai.assistant.agent.AgentKind.AGY)
                 },
                 onDismiss = { showAntigravityLoginDialog = false }
             )

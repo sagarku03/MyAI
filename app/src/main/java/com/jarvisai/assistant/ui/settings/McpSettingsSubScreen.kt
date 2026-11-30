@@ -45,8 +45,10 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Storefront
 import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -143,8 +145,9 @@ fun McpSettingsSubScreen(
     fun localSpec(name: String, base: String, path: String) =
         McpServerSpec(serverName = name, serverUrl = "$base$path", headers = deviceHeaders)
 
-    val presets = remember(localBase, browserBase, deviceHeaders) {
-        listOf(
+    val netcapActive by com.jarvisai.assistant.data.netcap.NetcapFeature.active.collectAsState()
+    val presets = remember(localBase, browserBase, deviceHeaders, netcapActive) {
+        listOfNotNull(
             McpPresetTemplate("Custom Plugin MCP", "Expose tools from an extension", Icons.Outlined.Extension, AgySettingsColors.GeminiPurple, null),
             McpPresetTemplate("Plugin Developer", "Build & inspect extensions", Icons.Outlined.DeveloperMode, AgySettingsColors.GeminiPurple, localSpec("extension_developer", localBase, "/extension_developer")),
             McpPresetTemplate("Mini App Developer", "Manage local workspaces", Icons.Outlined.Apps, AgySettingsColors.GeminiBlue, localSpec("mini_app_developer", localBase, "/mini_app_developer")),
@@ -154,6 +157,8 @@ fun McpSettingsSubScreen(
             McpPresetTemplate("Notes & To-dos", "Read & edit local notes", Icons.Outlined.EditNote, AgySettingsColors.Warning, localSpec("notes_mcp", localBase, "/notes")),
             McpPresetTemplate("Jarvis", "5-Tier memory & controls", Icons.Outlined.RecordVoiceOver, AgySettingsColors.AccentTeal, localSpec("jarvis_mcp", localBase, "/jarvis")),
             McpPresetTemplate("Theme", "List & switch color palettes", Icons.Outlined.Palette, AgySettingsColors.GeminiBlue, localSpec("theme_mcp", localBase, "/theme")),
+            McpPresetTemplate("Language", "Translate & switch app language", Icons.Outlined.Translate, AgySettingsColors.AccentTeal, localSpec("language_mcp", localBase, "/language")),
+            if (netcapActive) McpPresetTemplate("Network Interceptor", "Capture, inspect & mock app traffic", Icons.Outlined.Security, AgySettingsColors.Warning, localSpec("network_mcp", localBase, "/network")) else null,
             McpPresetTemplate(
                 "Stitch",
                 "Google Stitch UI · API key",
@@ -483,7 +488,7 @@ fun McpSettingsSubScreen(
 }
 
 @Composable
-private fun McpPresetTile(
+internal fun McpPresetTile(
     name: String,
     subtitle: String,
     icon: ImageVector,

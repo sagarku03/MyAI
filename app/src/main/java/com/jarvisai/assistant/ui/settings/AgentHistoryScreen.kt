@@ -54,7 +54,7 @@ import kotlinx.coroutines.launch
 private const val HISTORY_EDIT_LIMIT = 300_000
 
 /**
- * Settings → Agent Memory & History → Saved chats indexed by the Go bridge (`~/.antigem/history`).
+ * Settings → Agent Memory & History → Saved chats indexed by the Go bridge (`~/.agentra/memory/history`).
  */
 @Composable
 fun AgentHistoryScreen() {
@@ -91,7 +91,7 @@ fun AgentHistoryScreen() {
 
     Column(Modifier.fillMaxSize().bouncyVerticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            "Saved user & assistant chat summaries searchable across all agents via `~/.antigem/history`.",
+            "Saved user & assistant chat summaries searchable across all agents via `~/.agentra/memory/history`.",
             fontSize = 12.5.sp,
             color = AgySettingsColors.TextSecondary
         )
@@ -201,7 +201,7 @@ fun AgentHistoryScreen() {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Clear all saved history?") },
-            text = { Text("All indexed agent chat summaries in ~/.antigem/history will be removed.") },
+            text = { Text("All indexed agent chat summaries in ~/.agentra/memory/history will be removed.") },
             confirmButton = {
                 TextButton(onClick = {
                     scope.launch {

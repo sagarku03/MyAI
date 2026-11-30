@@ -6,6 +6,7 @@ package control
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,7 +23,9 @@ import (
 
 	"antigem/netcap/internal/dnsx"
 	"antigem/netcap/internal/flow"
+	"antigem/netcap/internal/ingress/transparent"
 	"antigem/netcap/internal/ingress/tun"
+	"antigem/netcap/internal/resolve"
 	"antigem/netcap/internal/service"
 	"antigem/netcap/internal/tlsx"
 )
@@ -48,6 +51,7 @@ type Client struct {
 	tmu        sync.Mutex
 	tun        *tun.Tun
 	tunFD      int
+	tr         *transparent.Server // root mode (iptables), instead of the tunnel
 	apps       []string
 	dnsServers []netip.AddrPort
 
@@ -118,7 +122,12 @@ func Dial(ctx context.Context, name, token, version string) (*Client, error) {
 func (c *Client) CA() *tlsx.CA { return c.ca }
 
 // Attach connects the service.
-func (c *Client) Attach(svc *service.Service) { c.svc = svc }
+func (c *Client) Attach(svc *service.Service) {
+	c.svc = svc
+	if ups := c.upstreams(); len(ups) > 0 {
+		svc.SetDNSServers(ups)
+	}
+}
 
 // Routes adds nothing to the HTTP API for now.
 func (c *Client) Routes() map[string]http.HandlerFunc { return nil }
@@ -217,6 +226,7 @@ func (c *Client) request(m map[string]any, timeout time.Duration) (map[string]an
 func (c *Client) Run(ctx context.Context) {
 	ctx, c.cancel = context.WithCancel(ctx)
 	defer c.stopTun()
+	defer c.stopTransparent()
 	go func() {
 		<-ctx.Done()
 		c.conn.Close()
@@ -233,6 +243,9 @@ func (c *Client) Run(ctx context.Context) {
 			}
 		}
 	}()
+	if c.svc != nil {
+		go c.pushPaused(ctx)
+	}
 	for {
 		msg, err := c.readLine()
 		if err != nil {
@@ -259,6 +272,13 @@ func (c *Client) Run(ctx context.Context) {
 			if c.svc != nil {
 				c.svc.CaptureStopped()
 			}
+		case "transparent":
+			c.startTransparent(ctx, msg)
+		case "transparent_stop":
+			c.stopTransparent()
+			if c.svc != nil {
+				c.svc.CaptureStopped()
+			}
 		case "settings":
 			if c.svc != nil {
 				b, _ := json.Marshal(msg["settings"])
@@ -269,6 +289,15 @@ func (c *Client) Run(ctx context.Context) {
 			}
 		case "dns_servers":
 			c.setDNS(msg["servers"])
+		case "device_facts":
+			// the device's IDs for the privacy report: kept in memory only, never logged or written
+			if c.svc != nil {
+				b, _ := json.Marshal(msg)
+				var f service.DeviceFacts
+				if json.Unmarshal(b, &f) == nil {
+					c.svc.SetDeviceFacts(f)
+				}
+			}
 		case "ping":
 			_ = c.send(map[string]any{"type": "reply", "id": msg["id"]})
 		}
@@ -287,9 +316,29 @@ func (c *Client) setDNS(v any) {
 			}
 		}
 	}
+	// the tunnel's own DNS addresses would loop back into the tunnel
+	kept := out[:0]
+	for _, ap := range out {
+		fake := false
+		for _, f := range FakeDNS {
+			if ap.Addr().Unmap() == f {
+				fake = true
+			}
+		}
+		if !fake {
+			kept = append(kept, ap)
+		}
+	}
+	out = kept
 	c.tmu.Lock()
 	c.dnsServers = out
 	c.tmu.Unlock()
+	// the engine's own lookups (sends, proxy port) ask the same servers, also while no capture runs
+	if c.svc != nil {
+		c.svc.SetDNSServers(out)
+	} else {
+		resolve.Default.SetServers(out)
+	}
 }
 
 func (c *Client) upstreams() []netip.AddrPort {
@@ -305,6 +354,7 @@ func (c *Client) startTun(ctx context.Context, msg map[string]any) {
 		return
 	}
 	c.stopTun()
+	c.stopTransparent()
 	var apps []string
 	if list, ok := msg["apps"].([]any); ok {
 		for _, a := range list {
@@ -316,15 +366,18 @@ func (c *Client) startTun(ctx context.Context, msg map[string]any) {
 	c.setDNS(msg["dns"])
 	mtu := uint32(num(msg["mtu"]))
 	t, err := tun.Start(ctx, tun.Config{
-		FD:        fd,
-		MTU:       mtu,
-		Engine:    c.svc.Engine,
-		Sink:      c.svc,
-		Decide:    c.svc.Decide,
-		Owner:     c.lookupOwner,
-		DNS:       &dnsx.Forwarder{Names: c.names, Upstreams: c.upstreams, Record: c.recordDNS},
+		FD:     fd,
+		MTU:    mtu,
+		Engine: c.svc.Engine,
+		Sink:   c.svc,
+		Decide: c.svc.Decide,
+		Owner:  c.lookupOwner,
+		DNS: &dnsx.Forwarder{Names: c.names, Upstreams: c.upstreams, Record: c.recordDNS, Hosts: c.svc.HostLookup,
+			Offline: c.svc.Sim.Offline},
 		FakeDNS:   FakeDNS,
 		BlockQUIC: true,
+		Hosts:     c.svc.HostLookup,
+		Sim:       c.svc.Sim,
 	})
 	if err != nil {
 		syscall.Close(fd)
@@ -339,8 +392,69 @@ func (c *Client) startTun(ctx context.Context, msg map[string]any) {
 	c.omu.Lock()
 	c.owner = map[string]ownerEntry{}
 	c.omu.Unlock()
-	c.svc.SetCaptureApps(true, apps)
+	c.svc.SetCaptureApps(true, apps, "vpn")
 	_ = c.send(map[string]any{"type": "reply", "id": msg["id"]})
+}
+
+// startTransparent opens the root-mode listeners, one per app uid:
+// {"type":"transparent","groups":[{"uid":10234,"apps":["com.a"]}],"v6":false} → reply {"ports":[{"uid","port","v6"}]}.
+// The app then adds the iptables rules that send those uids' TCP to the ports.
+func (c *Client) startTransparent(ctx context.Context, msg map[string]any) {
+	c.stopTun()
+	c.stopTransparent()
+	var groups []transparent.Group
+	if b, err := json.Marshal(msg["groups"]); err == nil {
+		_ = json.Unmarshal(b, &groups)
+	}
+	var apps []string
+	for _, g := range groups {
+		apps = append(apps, g.Apps...)
+	}
+	if len(groups) == 0 || len(apps) == 0 {
+		_ = c.send(map[string]any{"type": "reply", "id": msg["id"], "error": "no apps to capture"})
+		return
+	}
+	if msg["dns"] != nil {
+		c.setDNS(msg["dns"])
+	}
+	v6, _ := msg["v6"].(bool)
+	var tr *transparent.Server
+	tr, err := transparent.Start(ctx, transparent.Config{
+		Engine: c.svc.Engine,
+		Groups: groups,
+		V6:     v6,
+		Names:  c.names.Get,
+		Hosts:  c.svc.HostLookup,
+		OnFail: func(err error) {
+			// the chosen apps would have no network: the app removes the rules and ends the capture
+			c.tmu.Lock()
+			current := c.tr == tr
+			c.tmu.Unlock()
+			if current {
+				_ = c.send(map[string]any{"type": "transparent_failed", "error": err.Error()})
+			}
+		},
+	})
+	if err != nil {
+		_ = c.send(map[string]any{"type": "reply", "id": msg["id"], "error": err.Error()})
+		return
+	}
+	c.tmu.Lock()
+	c.tr = tr
+	c.apps = apps
+	c.tmu.Unlock()
+	c.svc.SetCaptureApps(true, apps, "root")
+	_ = c.send(map[string]any{"type": "reply", "id": msg["id"], "ports": tr.Ports()})
+}
+
+func (c *Client) stopTransparent() {
+	c.tmu.Lock()
+	tr := c.tr
+	c.tr = nil
+	c.tmu.Unlock()
+	if tr != nil {
+		tr.Close()
+	}
 }
 
 func (c *Client) stopTun() {
@@ -402,7 +516,45 @@ func (c *Client) sendStats() {
 	if st, err := c.svc.UIState(""); err == nil {
 		flows = int64(st.Session.Flows)
 	}
-	_ = c.send(map[string]any{"type": "stats", "flows": flows, "session": sess.ID, "capture": c.svc.CaptureInfo()})
+	_ = c.send(map[string]any{"type": "stats", "flows": flows, "session": sess.ID, "capture": c.svc.CaptureInfo(),
+		"paused": len(c.svc.PausedList())})
+}
+
+// pushDebounce: paused changes that come close together are sent as one message.
+const pushDebounce = 200 * time.Millisecond
+
+// pushPaused sends {"type":"paused","count":N,"items":[…newest 5]} whenever the paused items change (so the app can
+// show a notification while the GUI is closed).
+func (c *Client) pushPaused(ctx context.Context) {
+	ch, stop := c.svc.PausedChanges()
+	defer stop()
+	var last []byte
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ch:
+		}
+		t := time.NewTimer(pushDebounce)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		select { // changes during the wait are in this message
+		case <-ch:
+		default:
+		}
+		n, items := c.svc.PausedItems(5)
+		msg := map[string]any{"type": "paused", "count": n, "items": items}
+		b, _ := json.Marshal(msg)
+		if bytes.Equal(b, last) {
+			continue
+		}
+		last = b
+		_ = c.send(msg)
+	}
 }
 
 // ---- service.Platform ----

@@ -36,7 +36,10 @@ import java.util.concurrent.TimeUnit
 sealed class LocalServerStatus {
     object Idle : LocalServerStatus()
     object Starting : LocalServerStatus()
-    data class Running(val port: Int, val startTimeMs: Long = System.currentTimeMillis()) : LocalServerStatus()
+    data class Running(
+        val port: Int = com.jarvisai.assistant.data.remote.JarvisHubConfig.ISOLATED_BRIDGE_PORT,
+        val startTimeMs: Long = System.currentTimeMillis()
+    ) : LocalServerStatus()
     object FallbackPTY : LocalServerStatus()
     object Stopping : LocalServerStatus()
     data class Stopped(val exitCode: Int? = null) : LocalServerStatus()
@@ -79,6 +82,10 @@ object LocalServerManager {
 
     private val _status = MutableStateFlow<LocalServerStatus>(LocalServerStatus.Idle)
     val status: StateFlow<LocalServerStatus> = _status.asStateFlow()
+
+    internal fun publishRemoteStatus(status: LocalServerStatus) {
+        _status.value = status
+    }
 
     private val _agyDiagnostics = MutableStateFlow(AgyDaemonDiagnostics())
     val agyDiagnostics: StateFlow<AgyDaemonDiagnostics> = _agyDiagnostics.asStateFlow()
@@ -602,7 +609,20 @@ object LocalServerManager {
             val bridgePort = context?.let { getBridgePort(it) } ?: JarvisHubConfig.ISOLATED_BRIDGE_PORT
             context?.let {
                 if (!isGoBridgeHealthy(bridgePort)) {
-                    JarvisIdeBridgeServer.instance.start(it.applicationContext, bridgePort)
+                    val bridgeFile = ensureBridgeBinary(it.applicationContext)
+                    if (bridgeFile == null) {
+                        JarvisIdeBridgeServer.instance.start(it.applicationContext, bridgePort)
+                    } else if (_status.value !is LocalServerStatus.Starting && _status.value !is LocalServerStatus.Running) {
+                        JarvisIdeBridgeServer.instance.stop()
+                        launchGoIdeBridgeLocked(
+                            it.applicationContext,
+                            bridgeFile,
+                            bridgePort,
+                            getHubPort(it),
+                            resolveOrGenerateSecurityToken(it.applicationContext),
+                            resolveAgyBinary(it.applicationContext)
+                        )
+                    }
                 }
             }
             if (_status.value !is LocalServerStatus.Running) {
@@ -630,7 +650,20 @@ object LocalServerManager {
                 if (isAgyHubReachable()) {
                     val port = getBridgePort(ctx)
                     if (!isGoBridgeHealthy(port)) {
-                        JarvisIdeBridgeServer.instance.start(ctx.applicationContext, port)
+                        val bridgeFile = ensureBridgeBinary(ctx.applicationContext)
+                        if (bridgeFile == null) {
+                            JarvisIdeBridgeServer.instance.start(ctx.applicationContext, port)
+                        } else {
+                            JarvisIdeBridgeServer.instance.stop()
+                            launchGoIdeBridgeLocked(
+                                ctx.applicationContext,
+                                bridgeFile,
+                                port,
+                                getHubPort(ctx),
+                                resolveOrGenerateSecurityToken(ctx.applicationContext),
+                                resolveAgyBinary(ctx)
+                            )
+                        }
                     }
                     _status.value = LocalServerStatus.Running(port)
                     refreshDiagnostics(ctx)
@@ -1648,7 +1681,11 @@ object LocalServerManager {
 
     private fun isGoBridgeHealthy(port: Int): Boolean = try {
         val req = Request.Builder().url("http://127.0.0.1:$port/api/health").get().build()
-        httpClient.newCall(req).execute().use { it.isSuccessful }
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use false
+            val body = resp.body?.string().orEmpty()
+            !body.contains("\"fallback\":true") && !body.contains("\"fallback\": true")
+        }
     } catch (_: Exception) {
         false
     }
@@ -1944,7 +1981,7 @@ object LocalServerManager {
             val framedHeader = buildFramedHeader(secToken)
             AgyOkHttpClient.setActiveFramedHeader(framedHeader)
             AuthPreferences.currentSecurityToken = secToken
-            AuthPreferences.currentBridgeHttpUrl = "http://127.0.0.1:$port"
+            AuthPreferences.updateBridgeHttpUrl("http://127.0.0.1:$port")
             AuthPreferences.currentHubUrl = "http://127.0.0.1:$hubPort"
             val localTimeStr = IndiaTimeUtils.nowBannerTimestamp()
 
@@ -1981,13 +2018,20 @@ object LocalServerManager {
             ensureAgyHubDaemonRunningLocked(appCtx, agyBin)
 
             var goBridgeReady = false
-            if (bridgeFile != null && (isGoBridgeHealthy(port) || launchGoIdeBridgeLocked(appCtx, bridgeFile, port, hubPort, secToken, agyBin))) {
-                repeat(14) {
-                    if (isGoBridgeHealthy(port)) {
-                        goBridgeReady = true
-                        return@repeat
+            if (bridgeFile != null) {
+                if (isGoBridgeHealthy(port)) {
+                    goBridgeReady = true
+                } else {
+                    JarvisIdeBridgeServer.instance.stop()
+                    if (launchGoIdeBridgeLocked(appCtx, bridgeFile, port, hubPort, secToken, agyBin)) {
+                        repeat(14) {
+                            if (isGoBridgeHealthy(port)) {
+                                goBridgeReady = true
+                                return@repeat
+                            }
+                            delay(250)
+                        }
                     }
-                    delay(250)
                 }
             }
 
@@ -2204,6 +2248,7 @@ object LocalServerManager {
                             Log.w(TAG, "Health watchdog reconnecting bridge: ${e.message}")
                             val bridgeFile = ensureBridgeBinary(context.applicationContext)
                             if (bridgeFile != null) {
+                                JarvisIdeBridgeServer.instance.stop()
                                 launchGoIdeBridgeLocked(
                                     context.applicationContext,
                                     bridgeFile,

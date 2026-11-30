@@ -1,37 +1,40 @@
 package com.jarvisai.assistant.ui.codex
 
-import android.widget.Toast
-import androidx.compose.foundation.BorderStroke
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.DataUsage
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -42,221 +45,429 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.jarvisai.assistant.agent.codex.CodexBridgeClient
-import com.jarvisai.assistant.agent.codex.CodexConfigState
-import com.jarvisai.assistant.agent.codex.CodexPreferences
-import com.jarvisai.assistant.agent.codex.CodexStatus
-import com.jarvisai.assistant.agent.opencode.a
-import com.jarvisai.assistant.agent.opencode.obj
-import com.jarvisai.assistant.agent.opencode.str
-import com.jarvisai.assistant.ui.components.bouncyVerticalScroll
-import com.jarvisai.assistant.ui.settings.AgySettingsColors
+import com.jarvisai.assistant.data.agent.codex.CodexChatBackend
+import com.jarvisai.assistant.data.agent.codex.CodexLimitWindow
+import com.jarvisai.assistant.data.agent.codex.CodexPreferences
+import com.jarvisai.assistant.data.agent.codex.CodexState
+import com.jarvisai.assistant.domain.model.AgentKind
+import com.jarvisai.assistant.ui.components.label
+import com.jarvisai.assistant.ui.claude.ClaudeCard
+import com.jarvisai.assistant.ui.components.CodexAccent
 import kotlinx.coroutines.launch
+import com.jarvisai.assistant.i18n.L
 
-/**
- * Settings → OpenAI Codex: bridge status, CLI install/restart, model & reasoning effort,
- * approval policy, sandbox mode, working directory, and Codex MCP servers.
- */
-@OptIn(ExperimentalLayoutApi::class)
+/** The pages of Settings → Codex (each opens from the Codex row list). */
+enum class CodexSettingsPage(private val titleText: () -> String, private val subtitleText: () -> String) {
+    ACCOUNT({ L.common.accountCli }, { L.codex.settings.signInWithChatgptInstallUpdate }),
+    USAGE({ L.codex.settings.usageLimits }, { L.codex.settings.howMuchOfYourPlansLimits }),
+    PERMISSIONS({ L.common.permissions }, { L.codex.settings.whatCodexAsksBeforeActingIn }),
+    MCP({ L.common.mcpServers }, { L.codex.settings.toolsCodexCanCallPresetsAnd }),
+    PLUGINS({ L.common.plugins }, { L.codex.settings.installPluginsFromCodexCatalogOr }),
+    SKILLS({ L.common.skills }, { L.codex.settings.addSkillsFromGithubUpdateOr })
+;
+    val title: String get() = titleText()
+    val subtitle: String get() = subtitleText()
+}
+
+/** Self-contained Codex settings entry point for Settings -> Codex. */
 @Composable
 fun CodexSettingsScreen() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val prefs = remember(context) { CodexPreferences(context) }
-    val client = remember { CodexBridgeClient() }
-    val cfg by prefs.state.collectAsState()
-
-    var status by remember { mutableStateOf<CodexStatus?>(null) }
-    var statusError by remember { mutableStateOf<String?>(null) }
-    var mcpServers by remember { mutableStateOf<List<String>>(emptyList()) }
-    var workDirDraft by remember(cfg.workingDirectory) { mutableStateOf(cfg.workingDirectory) }
-    var busy by remember { mutableStateOf(false) }
-
-    fun refresh() {
-        scope.launch {
-            busy = true
-            client.status()
-                .onSuccess { st ->
-                    status = st
-                    statusError = null
+    val ready = remember(context) { com.jarvisai.assistant.data.agent.CodingAgentBackends.init(context) }
+    if (!ready) return
+    LaunchedEffect(Unit) {
+        com.jarvisai.assistant.data.agent.CodingAgentBackends.ensureStarted()
+    }
+    val backend = remember { com.jarvisai.assistant.data.agent.CodingAgentBackends.codexBackend }
+    var selectedPage by remember { mutableStateOf<CodexSettingsPage?>(null) }
+    val page = selectedPage
+    if (page == null) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            CodexSettingsGroup(
+                backend = backend,
+                cardBg = MaterialTheme.colorScheme.surface,
+                onOpen = { selectedPage = it }
+            )
+        }
+    } else {
+        androidx.activity.compose.BackHandler { selectedPage = null }
+        Column(Modifier.fillMaxSize()) {
+            androidx.compose.material3.Surface(
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 1.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { selectedPage = null }) {
+                        Icon(
+                            androidx.compose.material.icons.Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = L.common.back
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(page.title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(page.subtitle, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
-                .onFailure { statusError = it.message ?: "Bridge offline" }
-            client.rpc("config/mcpServer/list").onSuccess { res ->
-                val list = res.obj().a("data").orEmpty().mapNotNull { it.obj()?.str("name") }
-                mcpServers = list
             }
-            busy = false
+            androidx.compose.foundation.layout.Box(Modifier.weight(1f).fillMaxWidth()) {
+                CodexSettingsScreen(backend = backend, page = page)
+            }
         }
     }
+}
 
-    LaunchedEffect(Unit) { refresh() }
+/** Settings → Codex: one row per page, each with its current state. */
+@Composable
+fun CodexSettingsGroup(backend: CodexChatBackend, cardBg: Color, onOpen: (CodexSettingsPage) -> Unit) {
+    val state by backend.state.collectAsState()
+    val account by backend.account.collectAsState()
+    val limits by backend.rateLimits.collectAsState()
+    val mode by backend.prefs.permissionMode.collectAsState()
+    var mcp by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(Unit) {
+        backend.refreshStatus()
+        backend.mcpServerNames().onSuccess { mcp = it.size }
+    }
+    fun row(page: CodexSettingsPage, icon: androidx.compose.ui.graphics.vector.ImageVector, value: String? = null, valueColor: Color? = null) =
+        com.jarvisai.assistant.ui.settings.SettingsRowItem(icon, CodexAccent, page.title, value, valueColor) { onOpen(page) }
+    val ready = state == CodexState.READY
+    com.jarvisai.assistant.ui.settings.SettingsRowList(
+        cardBg = cardBg,
+        groups = listOf(
+            listOf(
+                row(CodexSettingsPage.ACCOUNT, Icons.Outlined.AccountCircle,
+                    if (account != null) account?.plan?.replaceFirstChar { it.uppercase() }?.let { "$it plan" } ?: L.common.signedIn else state.label,
+                    if (ready) CodexAccent else MaterialTheme.colorScheme.error),
+                row(CodexSettingsPage.USAGE, Icons.Outlined.DataUsage, limits?.primary?.let { "${it.usedPercent.toInt()}% used" })
+            ),
+            listOf(
+                row(CodexSettingsPage.PERMISSIONS, Icons.Outlined.Tune, codexModeLabel(mode)),
+                row(CodexSettingsPage.MCP, Icons.Outlined.Hub, mcp?.takeIf { it > 0 }?.let { "$it servers" }),
+                row(CodexSettingsPage.PLUGINS, Icons.Outlined.Extension),
+                row(CodexSettingsPage.SKILLS, Icons.Outlined.Psychology)
+            )
+        )
+    )
+}
+
+/** One page of Settings → Codex. */
+@Composable
+fun CodexSettingsScreen(
+    backend: CodexChatBackend,
+    page: CodexSettingsPage = CodexSettingsPage.ACCOUNT,
+    onOpenRea: () -> Unit = {},
+    onOpenReaGroups: () -> Unit = {}
+) {
+    if (page == CodexSettingsPage.MCP) {
+        CodexMcpPage(backend, onOpenRea, onOpenReaGroups)
+        return
+    }
+    if (page == CodexSettingsPage.PLUGINS) {
+        CodexPluginsPage(backend)
+        return
+    }
+    if (page == CodexSettingsPage.SKILLS) {
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            com.jarvisai.assistant.ui.settings.AgentSkillsPanel(com.jarvisai.assistant.domain.model.AgentKind.CODEX, CodexAccent)
+        }
+        return
+    }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val state by backend.state.collectAsState()
+    val status by backend.status.collectAsState()
+    val account by backend.account.collectAsState()
+    val limits by backend.rateLimits.collectAsState()
+    val login by backend.login.collectAsState()
+    val mode by backend.prefs.permissionMode.collectAsState()
+    val job by backend.cliJob.collectAsState()
+    val jobRunning = job?.running == true
+    var loading by remember { mutableStateOf(false) }
+    var restarting by remember { mutableStateOf(false) }
+    val remote = com.jarvisai.assistant.data.preferences.AuthPreferences.currentRemoteMode
+
+    suspend fun reload() {
+        loading = true
+        backend.refreshStatus()
+        loading = false
+    }
+    LaunchedEffect(Unit) {
+        backend.refreshCliJob()
+        reload()
+    }
+    LaunchedEffect(jobRunning) { if (!jobRunning && job != null) reload() }
+
+    fun open(url: String) = runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 
     Column(
-        Modifier
-            .fillMaxSize()
-            .bouncyVerticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = AgySettingsColors.CardBg,
-            border = BorderStroke(1.dp, AgySettingsColors.CardBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.AccountCircle, null, tint = AgySettingsColors.QuotaGreen, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Codex CLI & Bridge Server", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = AgySettingsColors.TextPrimary, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { refresh() }, enabled = !busy) { Icon(Icons.Outlined.Refresh, "Refresh") }
-                }
-                val st = status
+        // ---- CLI (install, update, restart)
+        if (page == CodexSettingsPage.ACCOUNT) ClaudeCard {
+            Text(L.codex.settings.codexCli, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text(
+                listOfNotNull(status?.version?.let { L.codex.settings.codexValue(it) }, if (status?.running == true) "running" else if (status?.installed == true) L.codex.settings.startsWhenNeeded else null)
+                    .joinToString(" · ").ifBlank { state.label },
+                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+            )
+            status?.binary?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(it, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f))
+            }
+            if (state == CodexState.NOT_INSTALLED) {
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    when {
-                        statusError != null -> "Bridge offline ($statusError)"
-                        st == null -> "Checking…"
-                        st.running -> "Running · ${st.version ?: st.binary ?: "codex"}"
-                        st.installed -> "Installed (${st.version ?: "codex"}) · stopped"
-                        else -> "Codex CLI not installed on bridge"
-                    },
-                    fontSize = 12.5.sp,
-                    color = if (st?.running == true) AgySettingsColors.QuotaGreen else AgySettingsColors.TextSecondary
+                    if (status?.termux_package == true) L.codex.settings.codexIsNotInstalledOnThis
+                    else L.codex.settings.codexIsNotInstalledOnThe,
+                    fontSize = 12.5.sp, lineHeight = 17.sp
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (state == CodexState.NOT_INSTALLED) {
                     Button(
-                        enabled = !busy,
+                        onClick = { backend.startCliJob("install") },
+                        enabled = !jobRunning,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = CodexAccent, contentColor = Color.White)
+                    ) { Text(if (jobRunning) L.common.installing else L.codex.settings.installCodex) }
+                } else {
+                    OutlinedButton(onClick = { backend.startCliJob("update") }, enabled = !jobRunning, shape = RoundedCornerShape(12.dp)) {
+                        Text(if (jobRunning) L.common.checking else L.common.checkForUpdates)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
                         onClick = {
-                            scope.launch {
-                                client.startCliJob("install")
-                                    .onSuccess { Toast.makeText(context, "Codex install/update started on bridge", Toast.LENGTH_SHORT).show() }
-                                    .onFailure { Toast.makeText(context, "Failed: ${it.message}", Toast.LENGTH_SHORT).show() }
+                            restarting = true
+                            backend.restartServer { err ->
+                                restarting = false
+                                com.jarvisai.assistant.ui.components.AppToastHelper.showToast(
+                                    err?.let { L.codex.settings.restartFailedValue(it) } ?: L.codex.settings.codexRestarted,
+                                    if (err == null) com.jarvisai.assistant.ui.components.ChatToastType.SUCCESS else com.jarvisai.assistant.ui.components.ChatToastType.ERROR
+                                )
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = AgySettingsColors.QuotaGreen)
-                    ) { Text("Install / Update") }
-
-                    OutlinedButton(
-                        enabled = !busy,
-                        onClick = {
-                            scope.launch {
-                                client.restart()
-                                    .onSuccess { refresh() }
-                                    .onFailure { Toast.makeText(context, "Restart failed: ${it.message}", Toast.LENGTH_SHORT).show() }
-                            }
-                        }
-                    ) { Text("Restart Server") }
+                        enabled = !restarting && !jobRunning,
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text(if (restarting) L.common.restarting else L.common.restart) }
+                }
+                if (jobRunning || restarting) {
+                    Spacer(Modifier.width(10.dp))
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = CodexAccent)
                 }
             }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = AgySettingsColors.CardBg,
-            border = BorderStroke(1.dp, AgySettingsColors.CardBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Psychology, null, tint = AgySettingsColors.GeminiBlue, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Model & Reasoning Effort", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = AgySettingsColors.TextPrimary)
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CodexPreferences.SUPPORTED_MODELS.forEach { m ->
-                        FilterChip(
-                            selected = cfg.model == m,
-                            onClick = { prefs.setModel(m) },
-                            label = { Text(m, fontSize = 12.sp) }
-                        )
-                    }
-                }
-                HorizontalDivider(color = AgySettingsColors.TextPrimary.copy(alpha = 0.08f))
-                Text("Reasoning Effort (${cfg.reasoningEffort})", fontSize = 13.sp, color = AgySettingsColors.TextPrimary)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("low", "medium", "high").forEach { eff ->
-                        FilterChip(
-                            selected = cfg.reasoningEffort == eff,
-                            onClick = { prefs.setReasoningEffort(eff) },
-                            label = { Text(eff.replaceFirstChar { it.uppercase() }) }
-                        )
-                    }
-                }
-            }
-        }
-
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = AgySettingsColors.CardBg,
-            border = BorderStroke(1.dp, AgySettingsColors.CardBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Security, null, tint = AgySettingsColors.Warning, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Approval Policy & Sandbox", fontWeight = FontWeight.Bold, fontSize = 14.5.sp, color = AgySettingsColors.TextPrimary)
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CodexConfigState.ApprovalPolicy.entries.forEach { policy ->
-                        FilterChip(
-                            selected = cfg.approvalPolicy == policy,
-                            onClick = { prefs.setApprovalPolicy(policy) },
-                            label = { Text(policy.label, fontSize = 11.5.sp) }
-                        )
-                    }
-                }
-                HorizontalDivider(color = AgySettingsColors.TextPrimary.copy(alpha = 0.08f))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CodexConfigState.SandboxMode.entries.forEach { sb ->
-                        FilterChip(
-                            selected = cfg.sandboxMode == sb,
-                            onClick = { prefs.setSandboxMode(sb) },
-                            label = { Text(sb.label, fontSize = 11.5.sp) }
-                        )
-                    }
-                }
-                HorizontalDivider(color = AgySettingsColors.TextPrimary.copy(alpha = 0.08f))
-                OutlinedTextField(
-                    value = workDirDraft,
-                    onValueChange = { workDirDraft = it },
-                    label = { Text("Working Directory Override") },
-                    singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp),
-                    modifier = Modifier.fillMaxWidth()
+            job?.let { j ->
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    (if (j.kind == "update") L.common.update else L.common.install) + ": " + when {
+                        j.running -> "running…"
+                        j.exit_code == 0 -> "done"
+                        else -> "failed"
+                    },
+                    fontSize = 12.sp,
+                    color = if (!j.running && j.exit_code != 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                 )
-                OutlinedButton(onClick = {
-                    prefs.setWorkingDirectory(workDirDraft.trim())
-                    Toast.makeText(context, "Codex working directory updated", Toast.LENGTH_SHORT).show()
-                }) { Text("Save Working Directory") }
+                Text(
+                    j.log.trim().lines().takeLast(14).joinToString("\n"),
+                    fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)).padding(8.dp)
+                )
+            }
+            Text(
+                L.codex.settings.restartingEndsRepliesThatAreRunning,
+                fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f), modifier = Modifier.padding(top = 8.dp)
+            )
+            status?.error?.takeIf { state != CodexState.READY }?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(it, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.error, maxLines = 5, overflow = TextOverflow.Ellipsis)
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = AgySettingsColors.CardBg,
-            border = BorderStroke(1.dp, AgySettingsColors.CardBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Hub, null, tint = AgySettingsColors.Info, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Codex MCP Servers (${mcpServers.size})", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = AgySettingsColors.TextPrimary)
+        // ---- account
+        if (page == CodexSettingsPage.ACCOUNT) ClaudeCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                com.jarvisai.assistant.ui.agents.AgentMark(AgentKind.CODEX, size = 40.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(L.common.codex, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text(
+                        when {
+                            account != null -> listOfNotNull(account?.email, account?.plan?.replaceFirstChar { it.uppercase() }?.let { "$it plan" }).joinToString(" · ").ifBlank { L.common.signedIn }
+                            else -> state.label
+                        },
+                        fontSize = 12.sp,
+                        color = if (state == CodexState.READY) CodexAccent else MaterialTheme.colorScheme.error
+                    )
                 }
-                if (mcpServers.isEmpty()) {
-                    Text("No active Codex MCP servers reported by bridge.", fontSize = 12.sp, color = AgySettingsColors.TextSecondary)
-                } else {
-                    mcpServers.forEach { name ->
-                        Text("• $name", fontSize = 12.5.sp, fontFamily = FontFamily.Monospace, color = AgySettingsColors.TextPrimary)
+                if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                else IconButton(onClick = { scope.launch { reload() } }) { Icon(Icons.Outlined.Refresh, L.common.refresh) }
+            }
+            val l = login
+            when {
+                l != null -> {
+                    Spacer(Modifier.height(10.dp))
+                    if (l.code != null) {
+                        Text(L.codex.settings.openTheLinkSignInWith, fontSize = 12.5.sp, lineHeight = 17.sp)
+                        SelectionContainer {
+                            Text(l.code, fontSize = 26.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, color = CodexAccent,
+                                modifier = Modifier.padding(vertical = 8.dp))
+                        }
+                    } else {
+                        Text(L.codex.settings.finishSigningInInYourBrowser, fontSize = 12.5.sp, lineHeight = 17.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            onClick = { open(l.url) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = CodexAccent, contentColor = Color.White)
+                        ) { Text(L.codex.settings.openSignInPage) }
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = { backend.cancelLogin() }) { Text(L.common.cancel) }
+                    }
+                    Text(l.url, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                }
+                state == CodexState.SIGNED_OUT -> {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        L.codex.settings.signInWithTheChatgptAccount,
+                        fontSize = 12.5.sp, lineHeight = 17.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            onClick = { backend.startLogin(deviceCode = remote) },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = CodexAccent, contentColor = Color.White)
+                        ) { Text(L.codex.settings.signInWithChatgpt) }
+                        Spacer(Modifier.width(8.dp))
+                        if (!remote) TextButton(onClick = { backend.startLogin(deviceCode = true) }) { Text(L.codex.settings.useACode) }
+                    }
+                    Text(
+                        if (remote) L.codex.settings.theServerIsRemoteYouGet
+                        else L.codex.settings.useACodeWorksWhenThe,
+                        fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+                account != null -> {
+                    Spacer(Modifier.height(8.dp))
+                    var confirmSignOut by remember { mutableStateOf(false) }
+                    OutlinedButton(onClick = { confirmSignOut = true }, shape = RoundedCornerShape(12.dp)) { Text(L.common.signOut) }
+                    if (confirmSignOut) {
+                        com.jarvisai.assistant.ui.agents.ConfirmSignOutDialog(
+                            AgentKind.CODEX.label(), account?.email,
+                            onConfirm = { backend.logout() }, onDismiss = { confirmSignOut = false }
+                        )
                     }
                 }
+            }
+        }
+
+        // ---- usage
+        if (page == CodexSettingsPage.USAGE) {
+            LaunchedEffect(Unit) { backend.refreshRateLimits() }
+            ClaudeCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(L.codex.settings.usageLimits, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        (limits?.plan ?: account?.plan)?.let {
+                            Text(L.codex.settings.valuePlanEveryCodexModelCounts(it.replaceFirstChar { c -> c.uppercase() }),
+                                fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+                        }
+                    }
+                    IconButton(onClick = { scope.launch { backend.refreshRateLimits() } }) { Icon(Icons.Outlined.Refresh, L.common.refresh) }
+                }
+                Spacer(Modifier.height(8.dp))
+                val lim = limits
+                when {
+                    lim == null -> Text(
+                        if (state == CodexState.READY) L.codex.settings.noUsageInformationYet else L.codex.settings.signInToCodexToSee,
+                        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                    )
+                    lim.primary == null && lim.secondary == null -> Text(L.codex.settings.noLimitsReportedForThisAccount, fontSize = 12.sp)
+                    else -> {
+                        lim.primary?.let { LimitRow(it) }
+                        lim.secondary?.let { Spacer(Modifier.height(10.dp)); LimitRow(it) }
+                    }
+                }
+            }
+        }
+
+        // ---- approvals for new chats
+        if (page == CodexSettingsPage.PERMISSIONS) ClaudeCard {
+            Text(L.common.approvals, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Text(L.codex.settings.whatCodexAsksBeforeActingEach,
+                fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
+            Spacer(Modifier.height(8.dp))
+            CodexPreferences.MODES.forEach { m ->
+                com.jarvisai.assistant.ui.claude.PickerOption(
+                    title = codexModeLabel(m),
+                    description = codexModeDescription(m),
+                    color = codexModeColor(m),
+                    selected = m == mode,
+                    icon = codexModeIcon(m),
+                    onClick = { backend.setPermissionMode(m) }
+                )
+                Spacer(Modifier.height(6.dp))
             }
         }
     }
+}
+
+@Composable
+private fun LimitRow(w: CodexLimitWindow) {
+    val used = (w.usedPercent / 100.0).coerceIn(0.0, 1.0).toFloat()
+    val window = w.windowMinutes?.let { m ->
+        when {
+            m >= 60 * 24 * 7 && m % (60 * 24) == 0L -> "${m / (60 * 24)}-day limit"
+            m >= 60 * 24 -> "${m / (60 * 24)}-day limit"
+            m >= 60 -> "${m / 60}-hour limit"
+            else -> "$m-minute limit"
+        }
+    } ?: L.codex.settings.limit
+    val resets = w.resetsAt?.let { s ->
+        val left = s * 1000 - System.currentTimeMillis()
+        if (left <= 0) L.codex.settings.resetsNow else {
+            val h = left / 3_600_000
+            if (h >= 48) L.codex.settings.resetsInValueDays(h / 24) else if (h >= 1) L.codex.settings.resetsInHH(h) else L.codex.settings.resetsInValueMin(left / 60_000)
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(window, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Text("${w.usedPercent.toInt()}% used", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+    }
+    Spacer(Modifier.height(4.dp))
+    LinearProgressIndicator(
+        progress = { used },
+        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+        color = if (used >= 0.9f) MaterialTheme.colorScheme.error else CodexAccent,
+        trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    )
+    resets?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f), modifier = Modifier.padding(top = 3.dp)) }
 }

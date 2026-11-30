@@ -140,6 +140,7 @@ class JarvisIdeBridgeServer private constructor() {
                 req.path == "/health" || req.path == "/api/health" || req.path == "/" -> {
                     val body = JSONObject().apply {
                         put("status", "ok")
+                        put("fallback", true)
                         put("service", "Agentra IDE Bridge")
                         put("bridgePort", activePort)
                         put("hubPort", hubPort)

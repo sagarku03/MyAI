@@ -478,7 +478,7 @@ object McpServersManager {
         val url = spec.serverUrl.trim()
         val isLocalEmbedded = url.startsWith("http://127.0.0.1:${JarvisHubConfig.ISOLATED_MCP_PORT}") ||
             url.startsWith("http://127.0.0.1:${JarvisHubConfig.ISOLATED_BROWSER_MCP_PORT}") ||
-            spec.serverName in setOf("agentra-android-mcp", "agentra-browser-mcp", "jarvis-android-mcp", "jarvis-browser-mcp", "filesystem", "jarvis_mcp", "browser_mcp", "android_mcp", "language_mcp")
+            spec.serverName in setOf("agentra-android-mcp", "agentra-browser-mcp", "jarvis-android-mcp", "jarvis-browser-mcp", "filesystem", "jarvis_mcp", "browser_mcp", "android_mcp", "language_mcp", "network_mcp")
         if (!isLocalEmbedded) return emptyList()
 
         val path = when {
@@ -486,6 +486,7 @@ object McpServersManager {
             spec.serverName.contains("browser") -> "/mcp/browser"
             spec.serverName == "filesystem" -> "/filesystem"
             spec.serverName == "language_mcp" -> "/language"
+            spec.serverName == "network_mcp" -> "/network"
             else -> "/mcp"
         }
         val rawResp = AndroidLocalBridgeServer.instance.processRpcJson(
