@@ -4586,6 +4586,8 @@ class AntigravityApiService(
                         systemInstruction = systemInstruction,
                         token = token,
                         allowCloudCodePa = allowCloudCodePa,
+                        context = context,
+                        resolvedContext = resolvedContext,
                         initialLastDaemonError = lastDaemonError,
                         initialTransientRetries = localHubTransientRetries
                     )
@@ -4686,6 +4688,8 @@ class AntigravityApiService(
         systemInstruction: String,
         token: String,
         allowCloudCodePa: Boolean,
+        context: Context?,
+        resolvedContext: Context?,
         initialLastDaemonError: String,
         initialTransientRetries: Int
     ): LocalCascadePollOutcome {
