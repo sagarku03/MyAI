@@ -134,6 +134,27 @@ jobs:
             chmod +x ./gradlew
           fi
 
+      - name: Cache Robolectric SDK Jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.robolectric-deps
+          key: robolectric-sdks-v1-16_13921718-9_4913185
+
+      - name: Prefetch Robolectric SDK Jars from GCS Mirror
+        run: |
+          mkdir -p "$HOME/.robolectric-deps"
+          base="https://maven-central.storage-download.googleapis.com/maven2/org/robolectric/android-all-instrumented"
+          for art in \
+            "16-robolectric-13921718-i7/android-all-instrumented-16-robolectric-13921718-i7.jar" \
+            "9-robolectric-4913185-2-i7/android-all-instrumented-9-robolectric-4913185-2-i7.jar"
+          do
+            fname="$(basename "$art")"
+            if [ ! -s "$HOME/.robolectric-deps/$fname" ]; then
+              curl -fsSL --retry 5 --retry-delay 3 "$base/$art" -o "$HOME/.robolectric-deps/$fname"
+            fi
+          done
+          echo "ROBOLECTRIC_DEPENDENCY_DIR=$HOME/.robolectric-deps" >> "$GITHUB_ENV"
+
       - name: Run Unit Tests
         run: |
           ./gradlew :app:testDebugUnitTest \

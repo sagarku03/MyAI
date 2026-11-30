@@ -140,10 +140,17 @@ android {
             isIncludeAndroidResources = true
             isReturnDefaultValues = true
             all {
+                it.systemProperty(
+                    "robolectric.dependency.repo.url",
+                    "https://maven-central.storage-download.googleapis.com/maven2"
+                )
+                it.systemProperty("robolectric.dependency.repo.id", "maven-central-gcs")
+                val envDepsDir = System.getenv("ROBOLECTRIC_DEPENDENCY_DIR")?.let { path -> file(path) }
                 val localJarDir = file("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
-                if (localJarDir.exists()) {
+                val resolvedDir = envDepsDir?.takeIf { d -> d.isDirectory } ?: localJarDir.takeIf { d -> d.exists() }
+                if (resolvedDir != null) {
                     it.systemProperty("robolectric.offline", "true")
-                    it.systemProperty("robolectric.dependency.dir", localJarDir.absolutePath)
+                    it.systemProperty("robolectric.dependency.dir", resolvedDir.absolutePath)
                 }
                 it.testLogging {
                     events(
