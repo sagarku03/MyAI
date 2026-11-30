@@ -1,11 +1,12 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.222",
-  "version_code": 40222,
-  "tag_name": "v4.0.222",
+  "version_name": "4.0.223",
+  "version_code": 40223,
+  "tag_name": "v4.0.223",
   "channel": "stable",
   "changelog": [
+    "Fix remaining 3 compile errors in SlashCommandOverlay, ChatCommandRunDialog, FileExplorerDialog",
     "Fix CI build errors across scriptAssets, Agy backend, MCP presets, IDE & UI components",
     "feat: full antigem parity, bugfixes, netcap v2, mini-apps, coding-agent chat & unit tests"
   ]
