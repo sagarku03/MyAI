@@ -4198,8 +4198,153 @@ class AntigravityApiService(
                 }
             }
 
+            streamViaLocalCascadeHub(
+                candidateQueue = candidateQueue,
+                hasValidAuth = inspection.hasValidAuth,
+                cleanModel = cleanModel,
+                resolvedHubUrl = resolvedHubUrl,
+                userPrompt = userPrompt,
+                history = history,
+                systemInstruction = systemInstruction,
+                sessionId = sessionId,
+                thinkingBudget = thinkingBudget,
+                context = context,
+                resolvedAttachments = resolvedAttachments,
+                executionMode = executionMode,
+                token = token,
+                projectId = projectId,
+                allowLocalCli = allowLocalCli,
+                allowCloudCodePa = allowCloudCodePa
+            )
+        
+        } catch (e: Exception) {
+            Log.e(TAG, "Antigravity Local Hub Exception: ${e.message}", e)
+            handleLocalHubCatchFailover(
+                allowCloudCodePa = allowCloudCodePa,
+                executionMode = executionMode,
+                token = token,
+                projectId = projectId,
+                cleanModel = cleanModel,
+                userPrompt = userPrompt,
+                history = history,
+                systemInstruction = systemInstruction,
+                sessionId = sessionId,
+                thinkingBudget = thinkingBudget,
+                context = context,
+                resolvedAttachments = resolvedAttachments,
+                hubPort = hubPort,
+                error = e
+            )
+        }
+    }.flowOn(Dispatchers.IO)
+
+    private data class LocalCascadePollOutcome(
+        val cascadeCompleted: Boolean,
+        val abortLocalHubToCloudFallback: Boolean,
+        val retryNextProfile: Boolean,
+        val retryNextCandidate: Boolean,
+        val lastDaemonError: String,
+        val localHubTransientRetries: Int
+    )
+
+    private suspend fun buildLocalCascadeTurnItems(
+        userPrompt: String,
+        resolvedHubUrl: String,
+        isFreshLocalCascade: Boolean,
+        isMcpOrSkillIntent: Boolean,
+        lowerPrompt: String,
+        history: List<ChatMessageEntity>,
+        resolvedContext: Context?,
+        activeEditorFile: String?,
+        workspaceDir: String,
+        resolvedAttachments: List<ResolvedAttachmentPart>
+    ): Pair<String, JSONArray> {
+                    val trimmedUserPrompt = userPrompt.trimStart()
+                    if (trimmedUserPrompt.startsWith("/")) {
+                        runCatching {
+                            com.jarvisai.assistant.data.remote.SlashCommandsCache.getCommands(resolvedHubUrl)
+                        }
+                    }
+                    val leading = com.jarvisai.assistant.data.remote.SlashCommandsCache.leadingCommands(userPrompt)
+                    val leadingCmdInfos: List<exa.language_server_pb.SlashCommandInfo>
+                    val promptAfterCommands: String
+                    if (leading != null) {
+                        leadingCmdInfos = leading.first
+                        promptAfterCommands = leading.second
+                    } else {
+                        val bareCompactMatch = Regex("^/compact(?=\\s|$)", RegexOption.IGNORE_CASE).find(trimmedUserPrompt)
+                        if (bareCompactMatch != null) {
+                            leadingCmdInfos = listOf(
+                                exa.language_server_pb.SlashCommandInfo(
+                                    name = com.jarvisai.assistant.data.remote.SlashCommandsCache.COMPACT,
+                                    type = exa.language_server_pb.SlashCommandType.SLASH_COMMAND_TYPE_SYSTEM
+                                )
+                            )
+                            promptAfterCommands = trimmedUserPrompt.substring(bareCompactMatch.range.last + 1).trimStart()
+                        } else {
+                            leadingCmdInfos = emptyList()
+                            promptAfterCommands = userPrompt
+                        }
+                    }
+
+                    val hubPromptText = if (leadingCmdInfos.isNotEmpty() && promptAfterCommands.isBlank()) {
+                        ""
+                    } else {
+                        buildLocalHubPromptText(
+                            isFreshLocalCascade = isFreshLocalCascade,
+                            isMcpOrSkillIntent = isMcpOrSkillIntent,
+                            lowerPrompt = lowerPrompt,
+                            userPrompt = promptAfterCommands,
+                            history = history,
+                            resolvedContext = resolvedContext,
+                            activeEditorFile = activeEditorFile,
+                            workspaceDir = workspaceDir,
+                            resolvedAttachments = resolvedAttachments
+                        )
+                    }
+
+                    val itemsArray = JSONArray().apply {
+                        leadingCmdInfos.forEach { cmdInfo ->
+                            put(
+                                JSONObject().put(
+                                    "item",
+                                    JSONObject().put(
+                                        "slashCommand",
+                                        JSONObject().put("info", slashCommandInfoToJson(cmdInfo))
+                                    )
+                                )
+                            )
+                        }
+                        if (hubPromptText.isNotBlank() || leadingCmdInfos.isEmpty()) {
+                            put(JSONObject().put("text", hubPromptText))
+                        }
+                        if (activeEditorFile != null && leadingCmdInfos.isEmpty()) {
+                            put(JSONObject().put("fileUri", "file://$activeEditorFile"))
+                        }
+                    }
+        return hubPromptText.ifBlank { userPrompt } to itemsArray
+    }
+
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<AntigravityStreamEvent>.streamViaLocalCascadeHub(
+        candidateQueue: List<CatalogModelCandidate>,
+        hasValidAuth: Boolean?,
+        cleanModel: String,
+        resolvedHubUrl: String,
+        userPrompt: String,
+        history: List<ChatMessageEntity>,
+        systemInstruction: String,
+        sessionId: String,
+        thinkingBudget: Int,
+        context: Context?,
+        resolvedAttachments: List<ResolvedAttachmentPart>,
+        executionMode: com.jarvisai.assistant.model.AntigravityExecutionMode,
+        token: String,
+        projectId: String,
+        allowLocalCli: Boolean,
+        allowCloudCodePa: Boolean
+    ) {
             logRouteEvent(
-                "Mode=${executionMode.name} | Model=$cleanModel -> Executing on Local AGY CLI Hub ($resolvedHubUrl, catalog=${inspection.candidates.size}, target=${candidateQueue.first().label} ${candidateQueue.first().toModelOrAliasJson()})"
+                "Mode=${executionMode.name} | Model=$cleanModel -> Executing on Local AGY CLI Hub ($resolvedHubUrl, candidates=${candidateQueue.size}, target=${candidateQueue.first().label} ${candidateQueue.first().toModelOrAliasJson()})"
             )
 
             var cascadeCompleted = false
@@ -4307,70 +4452,19 @@ class AntigravityApiService(
                         mcpServersArr = mcpServersArr
                     )
 
-                    val trimmedUserPrompt = userPrompt.trimStart()
-                    if (trimmedUserPrompt.startsWith("/")) {
-                        runCatching {
-                            com.jarvisai.assistant.data.remote.SlashCommandsCache.getCommands(resolvedHubUrl)
-                        }
-                    }
-                    val leading = com.jarvisai.assistant.data.remote.SlashCommandsCache.leadingCommands(userPrompt)
-                    val leadingCmdInfos: List<exa.language_server_pb.SlashCommandInfo>
-                    val promptAfterCommands: String
-                    if (leading != null) {
-                        leadingCmdInfos = leading.first
-                        promptAfterCommands = leading.second
-                    } else {
-                        val bareCompactMatch = Regex("^/compact(?=\\s|$)", RegexOption.IGNORE_CASE).find(trimmedUserPrompt)
-                        if (bareCompactMatch != null) {
-                            leadingCmdInfos = listOf(
-                                exa.language_server_pb.SlashCommandInfo(
-                                    name = com.jarvisai.assistant.data.remote.SlashCommandsCache.COMPACT,
-                                    type = exa.language_server_pb.SlashCommandType.SLASH_COMMAND_TYPE_SYSTEM
-                                )
-                            )
-                            promptAfterCommands = trimmedUserPrompt.substring(bareCompactMatch.range.last + 1).trimStart()
-                        } else {
-                            leadingCmdInfos = emptyList()
-                            promptAfterCommands = userPrompt
-                        }
-                    }
-
-                    val hubPromptText = if (leadingCmdInfos.isNotEmpty() && promptAfterCommands.isBlank()) {
-                        ""
-                    } else {
-                        buildLocalHubPromptText(
-                            isFreshLocalCascade = isFreshLocalCascade,
-                            isMcpOrSkillIntent = isMcpOrSkillIntent,
-                            lowerPrompt = lowerPrompt,
-                            userPrompt = promptAfterCommands,
-                            history = history,
-                            resolvedContext = resolvedContext,
-                            activeEditorFile = activeEditorFile,
-                            workspaceDir = workspaceDir,
-                            resolvedAttachments = resolvedAttachments
-                        )
-                    }
-                    lastBuiltHubPromptText = hubPromptText.ifBlank { userPrompt }
-
-                    val itemsArray = JSONArray().apply {
-                        leadingCmdInfos.forEach { cmdInfo ->
-                            put(
-                                JSONObject().put(
-                                    "item",
-                                    JSONObject().put(
-                                        "slashCommand",
-                                        JSONObject().put("info", slashCommandInfoToJson(cmdInfo))
-                                    )
-                                )
-                            )
-                        }
-                        if (hubPromptText.isNotBlank() || leadingCmdInfos.isEmpty()) {
-                            put(JSONObject().put("text", hubPromptText))
-                        }
-                        if (activeEditorFile != null && leadingCmdInfos.isEmpty()) {
-                            put(JSONObject().put("fileUri", "file://$activeEditorFile"))
-                        }
-                    }
+                    val (builtPromptText, itemsArray) = buildLocalCascadeTurnItems(
+                        userPrompt = userPrompt,
+                        resolvedHubUrl = resolvedHubUrl,
+                        isFreshLocalCascade = isFreshLocalCascade,
+                        isMcpOrSkillIntent = isMcpOrSkillIntent,
+                        lowerPrompt = lowerPrompt,
+                        history = history,
+                        resolvedContext = resolvedContext,
+                        activeEditorFile = activeEditorFile,
+                        workspaceDir = workspaceDir,
+                        resolvedAttachments = resolvedAttachments
+                    )
+                    lastBuiltHubPromptText = builtPromptText
 
                     val effectiveAgenticMode = isGemini4Family || isActionOrWorkspaceTurn
 
@@ -4472,6 +4566,134 @@ class AntigravityApiService(
                     }
                     sendResp.close()
 
+                    val pollOutcome = pollLocalCascadeTrajectoryTurn(
+                        activeCidInitial = activeCid,
+                        baselineStepCount = baselineStepCount,
+                        profile = profile,
+                        profileCacheKey = profileCacheKey,
+                        currentSpec = currentSpec,
+                        requestedModelJson = requestedModelJson,
+                        planModelEnumValue = planModelEnumValue,
+                        thinkingBudget = thinkingBudget,
+                        workspaceUri = workspaceUri,
+                        hubMetadataJson = hubMetadataJson,
+                        mcpServersArr = mcpServersArr,
+                        resolvedHubUrl = resolvedHubUrl,
+                        sessionId = sessionId,
+                        userPrompt = userPrompt,
+                        cleanModel = cleanModel,
+                        history = history,
+                        systemInstruction = systemInstruction,
+                        token = token,
+                        allowCloudCodePa = allowCloudCodePa,
+                        initialLastDaemonError = lastDaemonError,
+                        initialTransientRetries = localHubTransientRetries
+                    )
+                    cascadeCompleted = pollOutcome.cascadeCompleted
+                    abortLocalHubToCloudFallback = pollOutcome.abortLocalHubToCloudFallback
+                    val retryNextProfile = pollOutcome.retryNextProfile
+                    val retryNextCandidate = pollOutcome.retryNextCandidate
+                    lastDaemonError = pollOutcome.lastDaemonError
+                    localHubTransientRetries = pollOutcome.localHubTransientRetries
+
+                    if (abortLocalHubToCloudFallback || cascadeCompleted) {
+                        break
+                    }
+
+                    if (retryNextProfile) {
+                        continue
+                    }
+
+                    if (retryNextCandidate) {
+                        break
+                    }
+
+
+                }
+                if (!cascadeCompleted && !abortLocalHubToCloudFallback) {
+                    rejectedHubPayloads.add(requestedModelKey)
+                }
+            }
+
+            // 3B. Direct Native `agy` CLI Headless Subprocess Layer (100% Local CLI — NEVER CloudCode PA!)
+            // Runs automatically if Local `agy --hub` RPC rejected the model across all payload profiles (e.g. Gemini 4 404).
+            if (!cascadeCompleted && !abortLocalHubToCloudFallback && allowLocalCli && resolvedContext != null &&
+                (resolvedHubUrl.contains("127.0.0.1") || resolvedHubUrl.contains("localhost"))
+            ) {
+                candidateQueue.firstOrNull()?.let { spec ->
+                    logRouteEvent("Hub Spec: label=${spec.label}, proto=${spec.protoName}, enum=${spec.enumTag}, keys=${spec.rawConfigKeys?.take(140)}")
+                }
+                logRouteEvent("Mode=${executionMode.name} | Local Hub RPC unresolved ($lastDaemonError) -> Executing via native agy CLI subprocess for $cleanModel")
+                val (cliOk, cliErr) = streamViaNativeAgyCliSubprocess(
+                    context = resolvedContext,
+                    cleanModel = cleanModel,
+                    matchedCandidate = candidateQueue.firstOrNull(),
+                    promptText = lastBuiltHubPromptText.ifBlank { userPrompt },
+                    workspaceDir = workspaceDir,
+                    sessionId = sessionId,
+                    thinkingBudget = thinkingBudget,
+                    history = history,
+                    systemInstruction = systemInstruction
+                )
+                if (cliOk) {
+                    cascadeCompleted = true
+                } else if (cliErr.isNotBlank()) {
+                    lastDaemonError = if (lastDaemonError.isNotBlank()) {
+                        "$lastDaemonError | Native CLI: ${cliErr.take(180)}"
+                    } else {
+                        cliErr
+                    }
+                }
+            }
+
+            // 4. Automatic Direct CloudCode PA Failover ONLY when CloudCode PA is enabled (HYBRID_BOTH)
+            if (!cascadeCompleted) {
+                handleUnresolvedLocalHubFailover(
+                    allowCloudCodePa = allowCloudCodePa,
+                    token = token,
+                    projectId = projectId,
+                    cleanModel = cleanModel,
+                    userPrompt = userPrompt,
+                    history = history,
+                    systemInstruction = systemInstruction,
+                    sessionId = sessionId,
+                    thinkingBudget = thinkingBudget,
+                    context = context,
+                    resolvedAttachments = resolvedAttachments,
+                    lastDaemonError = lastDaemonError,
+                    hasValidAuth = hasValidAuth
+                )
+            }
+    }
+
+    private suspend fun kotlinx.coroutines.flow.FlowCollector<AntigravityStreamEvent>.pollLocalCascadeTrajectoryTurn(
+        activeCidInitial: String,
+        baselineStepCount: Int,
+        profile: Int,
+        profileCacheKey: String,
+        currentSpec: CatalogModelCandidate,
+        requestedModelJson: JSONObject,
+        planModelEnumValue: Any?,
+        thinkingBudget: Int,
+        workspaceUri: String,
+        hubMetadataJson: JSONObject,
+        mcpServersArr: JSONArray,
+        resolvedHubUrl: String,
+        sessionId: String,
+        userPrompt: String,
+        cleanModel: String,
+        history: List<ChatMessageEntity>,
+        systemInstruction: String,
+        token: String,
+        allowCloudCodePa: Boolean,
+        initialLastDaemonError: String,
+        initialTransientRetries: Int
+    ): LocalCascadePollOutcome {
+        var activeCid = activeCidInitial
+        var cascadeCompleted = false
+        var abortLocalHubToCloudFallback = false
+        var lastDaemonError = initialLastDaemonError
+        var localHubTransientRetries = initialTransientRetries
                     // 3. Poll Trajectory for Response (Adaptive Polling respecting strict CLI_ONLY vs HYBRID_BOTH mode)
                     var retryNextProfile = false
                     var retryNextCandidate = false
@@ -5230,100 +5452,19 @@ class AntigravityApiService(
                         Log.w(TAG, "Trajectory poll notice: ${pollEx.message}")
                     }
                 }
-
-                    if (abortLocalHubToCloudFallback || cascadeCompleted) {
-                        break
-                    }
-
-                    if (retryNextProfile) {
-                        continue
-                    }
-
-                    if (retryNextCandidate) {
-                        break
-                    }
-
-                    if (!turnFinished && !cascadeCompleted) {
-                        emit(AntigravityStreamEvent.Error("Agentra Hub request timed out after ${maxTotalSeconds}s."))
-                        cascadeCompleted = true
-                        break
-                    }
-                }
-                if (!cascadeCompleted && !abortLocalHubToCloudFallback) {
-                    rejectedHubPayloads.add(requestedModelKey)
-                }
-            }
-
-            // 3B. Direct Native `agy` CLI Headless Subprocess Layer (100% Local CLI — NEVER CloudCode PA!)
-            // Runs automatically if Local `agy --hub` RPC rejected the model across all payload profiles (e.g. Gemini 4 404).
-            if (!cascadeCompleted && !abortLocalHubToCloudFallback && allowLocalCli && resolvedContext != null &&
-                (resolvedHubUrl.contains("127.0.0.1") || resolvedHubUrl.contains("localhost"))
-            ) {
-                candidateQueue.firstOrNull()?.let { spec ->
-                    logRouteEvent("Hub Spec: label=${spec.label}, proto=${spec.protoName}, enum=${spec.enumTag}, keys=${spec.rawConfigKeys?.take(140)}")
-                }
-                logRouteEvent("Mode=${executionMode.name} | Local Hub RPC unresolved ($lastDaemonError) -> Executing via native agy CLI subprocess for $cleanModel")
-                val (cliOk, cliErr) = streamViaNativeAgyCliSubprocess(
-                    context = resolvedContext,
-                    cleanModel = cleanModel,
-                    matchedCandidate = candidateQueue.firstOrNull(),
-                    promptText = lastBuiltHubPromptText.ifBlank { userPrompt },
-                    workspaceDir = workspaceDir,
-                    sessionId = sessionId,
-                    thinkingBudget = thinkingBudget,
-                    history = history,
-                    systemInstruction = systemInstruction
-                )
-                if (cliOk) {
-                    cascadeCompleted = true
-                } else if (cliErr.isNotBlank()) {
-                    lastDaemonError = if (lastDaemonError.isNotBlank()) {
-                        "$lastDaemonError | Native CLI: ${cliErr.take(180)}"
-                    } else {
-                        cliErr
-                    }
-                }
-            }
-
-            // 4. Automatic Direct CloudCode PA Failover ONLY when CloudCode PA is enabled (HYBRID_BOTH)
-            if (!cascadeCompleted) {
-                handleUnresolvedLocalHubFailover(
-                    allowCloudCodePa = allowCloudCodePa,
-                    token = token,
-                    projectId = projectId,
-                    cleanModel = cleanModel,
-                    userPrompt = userPrompt,
-                    history = history,
-                    systemInstruction = systemInstruction,
-                    sessionId = sessionId,
-                    thinkingBudget = thinkingBudget,
-                    context = context,
-                    resolvedAttachments = resolvedAttachments,
-                    lastDaemonError = lastDaemonError,
-                    hasValidAuth = inspection.hasValidAuth
-                )
-            }
-
-        } catch (e: Exception) {
-            Log.e(TAG, "Antigravity Local Hub Exception: ${e.message}", e)
-            handleLocalHubCatchFailover(
-                allowCloudCodePa = allowCloudCodePa,
-                executionMode = executionMode,
-                token = token,
-                projectId = projectId,
-                cleanModel = cleanModel,
-                userPrompt = userPrompt,
-                history = history,
-                systemInstruction = systemInstruction,
-                sessionId = sessionId,
-                thinkingBudget = thinkingBudget,
-                context = context,
-                resolvedAttachments = resolvedAttachments,
-                hubPort = hubPort,
-                error = e
-            )
+        if (!turnFinished && !cascadeCompleted) {
+            emit(AntigravityStreamEvent.Error("Agentra Hub request timed out after ${maxTotalSeconds}s."))
+            cascadeCompleted = true
         }
-    }.flowOn(Dispatchers.IO)
+        return LocalCascadePollOutcome(
+            cascadeCompleted = cascadeCompleted,
+            abortLocalHubToCloudFallback = abortLocalHubToCloudFallback,
+            retryNextProfile = retryNextProfile,
+            retryNextCandidate = retryNextCandidate,
+            lastDaemonError = lastDaemonError,
+            localHubTransientRetries = localHubTransientRetries
+        )
+    }
 
     suspend fun generateSingleStepDecision(
         token: String,
