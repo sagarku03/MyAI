@@ -87,14 +87,14 @@ class Phase4BugFixesAndFeaturesTest {
 
     @Test
     fun bridgeUrlAndLocalServerRunning_useIsolatedPortAndUpdateReactiveFlow() {
-        AuthPreferences.init(context)
+        val authPrefs = AuthPreferences.getInstance(context)
         val runningDefault = LocalServerStatus.Running()
         assertEquals(JarvisHubConfig.ISOLATED_BRIDGE_PORT, runningDefault.port)
 
         AuthPreferences.updateBridgeHttpUrl("http://127.0.0.1:${JarvisHubConfig.ISOLATED_BRIDGE_PORT}")
         assertEquals(
             "http://127.0.0.1:${JarvisHubConfig.ISOLATED_BRIDGE_PORT}",
-            AuthPreferences.agyBridgeHttpUrl.value
+            authPrefs.agyBridgeHttpUrl.value
         )
     }
 
@@ -183,9 +183,8 @@ class Phase4BugFixesAndFeaturesTest {
         assertEquals(SlashCommandsCache.COMPACT, "compact")
         assertTrue(SlashCommandsCache.commands.value.any { it.command == "/context" })
 
-        val collapsed = PromptExpansion.collapse("/compact\n\n<global_context>\nsecret\n</global_context>")
-        assertTrue(collapsed.startsWith("/compact"))
-        assertFalse(collapsed.contains("<global_context>"))
+        val collapsed = PromptExpansion.collapse("<antigem-expansion command=\"/review\">secret expanded instructions</antigem-expansion>")
+        assertEquals("/review", collapsed)
     }
 
     @Test
