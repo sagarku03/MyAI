@@ -1,8 +1,12 @@
 package com.jarvisai.assistant.ui.components
 
 import com.jarvisai.assistant.data.clipboard.SafeClipboard
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable

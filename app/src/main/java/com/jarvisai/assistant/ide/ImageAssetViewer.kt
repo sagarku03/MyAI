@@ -229,6 +229,20 @@ fun ImageAssetViewer(
 }
 
 @Composable
+fun ImageAssetViewer(
+    filePath: String,
+    fileName: String,
+    modifier: Modifier = Modifier,
+    onToggleXmlSource: (() -> Unit)? = null
+) {
+    ImageAssetViewer(
+        file = File(filePath),
+        onClose = onToggleXmlSource ?: {},
+        modifier = modifier
+    )
+}
+
+@Composable
 private fun CheckerboardCanvas(modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val cellPx = 16.dp.toPx()

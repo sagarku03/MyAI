@@ -745,6 +745,81 @@ class AuthPreferences private constructor(context: Context) {
 
     val agyBridgeHttpUrl: StateFlow<String> get() = _agyBridgeHttpUrl.asStateFlow()
 
+    private val _preferredModelId by lazy { MutableStateFlow(prefs.getString("preferred_model_id", null)) }
+    val preferredModelId: StateFlow<String?> get() = _preferredModelId.asStateFlow()
+
+    private val _preferredModelKey by lazy { MutableStateFlow(prefs.getString("preferred_model_key", null)) }
+    val preferredModelKey: StateFlow<String?> get() = _preferredModelKey.asStateFlow()
+
+    private val _preferredModelName by lazy { MutableStateFlow(prefs.getString("preferred_model_name", null)) }
+    val preferredModelName: StateFlow<String?> get() = _preferredModelName.asStateFlow()
+
+    fun savePreferredModel(modelId: String?, modelKey: String?, displayName: String?) {
+        prefs.edit().apply {
+            if (modelId != null) putString("preferred_model_id", modelId) else remove("preferred_model_id")
+            if (modelKey != null) putString("preferred_model_key", modelKey) else remove("preferred_model_key")
+            if (displayName != null) putString("preferred_model_name", displayName) else remove("preferred_model_name")
+            apply()
+        }
+        _preferredModelId.value = modelId
+        _preferredModelKey.value = modelKey
+        _preferredModelName.value = displayName
+    }
+
+    private val _enabledModelIds by lazy {
+        MutableStateFlow(prefs.getStringSet("enabled_model_ids", emptySet())?.toSet() ?: emptySet())
+    }
+    val enabledModelIds: StateFlow<Set<String>> get() = _enabledModelIds.asStateFlow()
+
+    fun saveEnabledModelIds(ids: Set<String>) {
+        val copy = ids.toSet()
+        prefs.edit().putStringSet("enabled_model_ids", copy).apply()
+        _enabledModelIds.value = copy
+    }
+
+    private val _commandAutoExecutionPolicy by lazy {
+        MutableStateFlow(
+            prefs.getString("command_auto_execution_policy", "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER")
+                ?: "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER"
+        )
+    }
+    val commandAutoExecutionPolicy: StateFlow<String> get() = _commandAutoExecutionPolicy.asStateFlow()
+
+    fun setCommandAutoExecutionPolicy(policy: String) {
+        prefs.edit().putString("command_auto_execution_policy", policy).apply()
+        _commandAutoExecutionPolicy.value = policy
+    }
+
+    private val _commandSandboxEnabled by lazy {
+        MutableStateFlow(prefs.getBoolean("command_sandbox_enabled", false))
+    }
+    val commandSandboxEnabled: StateFlow<Boolean> get() = _commandSandboxEnabled.asStateFlow()
+
+    fun setCommandSandboxEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("command_sandbox_enabled", enabled).apply()
+        _commandSandboxEnabled.value = enabled
+    }
+
+    private val _requireApprovalForFileEdits by lazy {
+        MutableStateFlow(prefs.getBoolean("require_approval_for_file_edits", false))
+    }
+    val requireApprovalForFileEdits: StateFlow<Boolean> get() = _requireApprovalForFileEdits.asStateFlow()
+
+    fun setRequireApprovalForFileEdits(enabled: Boolean) {
+        prefs.edit().putBoolean("require_approval_for_file_edits", enabled).apply()
+        _requireApprovalForFileEdits.value = enabled
+    }
+
+    private val _defaultApprovalScope by lazy {
+        MutableStateFlow(prefs.getString("default_approval_scope", "PERMISSION_SCOPE_ONCE") ?: "PERMISSION_SCOPE_ONCE")
+    }
+    val defaultApprovalScope: StateFlow<String> get() = _defaultApprovalScope.asStateFlow()
+
+    fun setDefaultApprovalScope(scope: String) {
+        prefs.edit().putString("default_approval_scope", scope).apply()
+        _defaultApprovalScope.value = scope
+    }
+
     private val _themeMode by lazy { MutableStateFlow(getThemeModeSync()) }
     val themeMode: StateFlow<String> get() = _themeMode.asStateFlow()
     fun getThemeModeSync(): String = prefs.getString("theme_mode", "DARK") ?: "DARK"

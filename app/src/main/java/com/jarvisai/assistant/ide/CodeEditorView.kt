@@ -28,6 +28,7 @@ class CodeEditorView @JvmOverloads constructor(
 ) : FrameLayout(context, attrs, defStyleAttr) {
 
     var onContentChanged: ((String) -> Unit)? = null
+    var onContentChangeListener: ((String) -> Unit)? = null
     private var isSettingContentProgrammatically = false
     private var currentFilePath: String? = null
     private var currentLanguageScope: String = "source.java"
@@ -69,6 +70,7 @@ class CodeEditorView @JvmOverloads constructor(
                     ActiveCodeEditorRegistry.activeContent = updated
                     ActiveCodeEditorRegistry.isDirty = true
                     onContentChanged?.invoke(updated)
+                    onContentChangeListener?.invoke(updated)
                 }
             }
         }.onFailure { err ->
@@ -110,6 +112,10 @@ class CodeEditorView @JvmOverloads constructor(
     }
 
     fun getText(): String = runCatching { editor.text.toString() }.getOrDefault("")
+
+    fun updateContentIfDifferent(content: String) {
+        if (getText() != content) setText(content)
+    }
 
     fun getDetectedLanguageScope(): String = currentLanguageScope
 

@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.jarvisai.assistant.agent.agy.AgyCloud
 import com.jarvisai.assistant.data.preferences.AuthPreferences
 import com.jarvisai.assistant.data.remote.AgyHubClient
 import com.jarvisai.assistant.domain.model.AiModel
@@ -945,7 +946,17 @@ class AgyChatBackend(
                             currentMap to sortedConvs
                         }
                         // cloud chats run in Google's VM: their folders are not projects on this machine
-                        com.jarvisai.assistant.data.daemon.IdeDaemonManager.loadProjects(sortedConvs.filterNot { it.isCloud })
+                        com.jarvisai.assistant.data.daemon.IdeDaemonManager.loadProjects(
+                            sortedConvs.filterNot { it.isCloud }.map {
+                                com.jarvisai.assistant.agent.Conversation(
+                                    id = it.id,
+                                    title = it.title,
+                                    agentKind = com.jarvisai.assistant.agent.AgentKind.AGY,
+                                    workingDirectory = it.workspaceUri,
+                                    updatedAtMs = it.updatedAt
+                                )
+                            }
+                        )
 
                         // Automatically synchronize active conversation title and metadata from daemon
                         if (activeId != null) {

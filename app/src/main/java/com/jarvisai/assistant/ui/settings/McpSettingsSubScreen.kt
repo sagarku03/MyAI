@@ -495,12 +495,14 @@ internal fun McpPresetTile(
     accent: Color,
     added: Boolean,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    addedLabel: String = "",
     onClick: () -> Unit
 ) {
     Surface(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .testTag("mcp_preset_${name.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"),
         shape = RoundedCornerShape(14.dp),
         color = AgySettingsColors.CardBg,
@@ -519,12 +521,19 @@ internal fun McpPresetTile(
                         modifier = Modifier.size(20.dp).clip(CircleShape).background(AgySettingsColors.QuotaGreen.copy(alpha = 0.2f)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.Check, contentDescription = "Configured", tint = AgySettingsColors.QuotaGreen, modifier = Modifier.size(13.dp))
+                        Icon(Icons.Default.Check, contentDescription = addedLabel.ifBlank { "Configured" }, tint = AgySettingsColors.QuotaGreen, modifier = Modifier.size(13.dp))
                     }
                 }
             }
             Text(name, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = AgySettingsColors.TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(subtitle, fontSize = 11.sp, color = AgySettingsColors.TextSecondary, maxLines = 2, lineHeight = 14.sp, overflow = TextOverflow.Ellipsis)
+            Text(
+                if (added && addedLabel.isNotBlank()) addedLabel else subtitle,
+                fontSize = 11.sp,
+                color = AgySettingsColors.TextSecondary,
+                maxLines = 2,
+                lineHeight = 14.sp,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

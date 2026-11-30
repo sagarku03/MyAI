@@ -3,6 +3,7 @@ package com.jarvisai.assistant.data.remote
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import com.jarvisai.assistant.agent.core.AgyBridgeService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex

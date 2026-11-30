@@ -192,24 +192,13 @@ fun FullScreenImageDialog(
     imageUrl: String,
     title: String = "",
     onDismiss: () -> Unit
-) = FullScreenImageDialog(
-    imageSource = imageUrl,
-    title = title,
-    onDismiss = onDismiss
-)
-
-@Composable
-fun FullScreenImageDialog(
-    imageSource: String,
-    title: String = "",
-    onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    val model = remember(imageSource) { resolveChatImageModel(context, imageSource) }
+    val model = remember(imageUrl) { resolveChatImageModel(context, imageUrl) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -329,7 +318,7 @@ fun FullScreenImageDialog(
                 IconButton(
                     onClick = {
                         scope.launch {
-                            val res = saveChatImageToGallery(context, imageSource, title)
+                            val res = saveChatImageToGallery(context, imageUrl, title)
                             res.fold(
                                 onSuccess = { msg ->
                                     snackbarHostState.showSnackbar(msg)

@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.jarvisai.assistant.ui.settings
 
 import com.jarvisai.assistant.data.netcap.InterceptorLauncher

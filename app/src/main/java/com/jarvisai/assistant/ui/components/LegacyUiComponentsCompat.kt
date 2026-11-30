@@ -50,7 +50,7 @@ fun ToolCall.toDomainToolCall(): DomainToolCall {
     val domainStatus = when (status) {
         ToolCallStatus.RUNNING -> "RUNNING"
         ToolCallStatus.FAILED -> "FAILED"
-        ToolCallStatus.CANCELLED -> "TERMINATED"
+        ToolCallStatus.PENDING_APPROVAL -> "PENDING_APPROVAL"
         ToolCallStatus.SUCCESS -> "SUCCESS"
     }
     val domainQuestionnaire = questionnaire?.let { qn ->
@@ -115,8 +115,8 @@ fun MarkdownContent(
                     val mapped = responses.map { r ->
                         ChoiceResponseItem(
                             question = r.question,
-                            selectedOptionIds = r.selectedOptionIds,
-                            writeInResponse = r.customText
+                            selectedOptionIds = r.selectedOptionIds.orEmpty(),
+                            writeInResponse = r.writeInResponse
                         )
                     }
                     cb(orig, mapped)
@@ -155,8 +155,8 @@ fun ChoiceQuestionnaireCard(
             val mapped = responses.map { r ->
                 ChoiceResponseItem(
                     question = r.question,
-                    selectedOptionIds = r.selectedOptionIds,
-                    writeInResponse = r.customText
+                    selectedOptionIds = r.selectedOptionIds.orEmpty(),
+                    writeInResponse = r.writeInResponse
                 )
             }
             onSubmit(toolCall, mapped)

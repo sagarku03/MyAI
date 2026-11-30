@@ -68,8 +68,8 @@ import com.jarvisai.assistant.data.agent.claude.ClaudeStatus
 import com.jarvisai.assistant.data.agent.codex.CodexState
 import com.jarvisai.assistant.data.agent.opencode.OpenCodeState
 import com.jarvisai.assistant.data.daemon.IdeDaemonManager
-import com.jarvisai.assistant.data.local.LocalServerManager
-import com.jarvisai.assistant.data.local.LocalServerStatus
+import com.jarvisai.assistant.terminal.LocalServerManager
+import com.jarvisai.assistant.terminal.LocalServerStatus
 import com.jarvisai.assistant.data.preferences.AuthPreferences
 import com.jarvisai.assistant.domain.model.AgentKind
 import com.jarvisai.assistant.domain.model.ChatMessage
@@ -367,7 +367,7 @@ fun CodingAgentChatPane(
                             Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AgentStatusDot(color = statusColor, size = 8.dp)
+                            AgentStatusDot(top = statusColor, bottom = null, size = 8.dp)
                             Spacer(Modifier.width(7.dp))
                             val convTitle = currentConv?.takeIf { it.agent == agent }?.title
                                 ?.takeIf { it.isNotBlank() } ?: "New ${agent.label()}"
@@ -730,7 +730,6 @@ fun CodingAgentChatPane(
                                     }
                                     com.jarvisai.assistant.ui.components.MarkdownContent(
                                         content = feedItem.message.content,
-                                        textColor = MaterialTheme.colorScheme.onSurface,
                                         toolCalls = feedItem.message.toolCalls
                                     )
                                 }
@@ -948,7 +947,7 @@ private fun CodingAgentUserBubble(
     onViewFullPrompt: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
-    val bubbleBg = if (isDark) AppColors.ClaudeUserBubbleDark else AppColors.ClaudeUserBubbleLight
+    val bubbleBg = if (isDark) com.jarvisai.assistant.theme.ClaudeUserBubbleDark else com.jarvisai.assistant.theme.ClaudeUserBubbleLight
     Column(
         modifier = Modifier
             .fillMaxWidth()

@@ -638,7 +638,7 @@ private fun McpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOpenReaGr
     // quick presets, like the Antigravity MCP screen
     val context = LocalContext.current
     val deviceId = remember(context) { com.jarvisai.assistant.data.remote.LocalServerAuth.key(context) }
-    val bridge = com.jarvisai.assistant.data.remote.AndroidLocalBridgeServer
+    val bridge = com.jarvisai.assistant.mcp.server.AndroidLocalBridgeServer
     val deviceHeaders = if (deviceId.isNotBlank()) mapOf("X-Device-Id" to deviceId) else emptyMap()
     fun local(name: String, path: String) =
         ClaudeMcpAddRequest(name = name, transport = "http", url = "http://127.0.0.1:${bridge.DEFAULT_PORT}$path", headers = deviceHeaders)
@@ -1067,8 +1067,7 @@ private fun PluginsPage(deps: ClaudeSettingsDeps) {
             state = listState,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            userScrollEnabled = bounce.userScrollEnabled,
-            overscrollEffect = bounce.overscrollEffect
+            userScrollEnabled = bounce.userScrollEnabled
         ) {
             when (tab) {
                 0 -> {

@@ -4,9 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.BuildConfig
 import com.jarvisai.assistant.terminal.LocalEnvironmentManager
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Psychology
-import com.jarvisai.assistant.ui.chat.SlashCommandItem
+import com.jarvisai.assistant.data.remote.SlashCommandItem
 import com.jarvisai.assistant.browser.PluginVersions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -542,7 +540,7 @@ object EgmManager {
 
     /** The commands in the chat's `/` list. */
     fun slashItems(): List<SlashCommandItem> = if (!isActive) emptyList() else Command.entries.filter { available(it) }.map {
-        SlashCommandItem("/${it.token}", it.description, Icons.Outlined.Psychology, "EGM")
+        SlashCommandItem(it.token, "/${it.token}", it.description, "custom", argumentHint = it.argumentHint)
     }
 
     /**

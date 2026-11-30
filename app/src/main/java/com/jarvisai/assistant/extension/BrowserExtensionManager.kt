@@ -81,6 +81,9 @@ object BrowserExtensionManager {
         val ruleId: Int = -1
     )
 
+    val instance: BrowserExtensionManager
+        get() = this
+
     fun getInstance(context: Context): BrowserExtensionManager {
         init(context)
         return this
@@ -999,6 +1002,9 @@ object BrowserExtensionManager {
             outZip
         }
     }
+
+    fun mcpServerName(extensionId: String): String =
+        if (extensionId == "google-flow") "google_flow_mcp" else "extension_$extensionId"
 
     fun mcpUrl(extensionId: String): String {
         val port = AndroidLocalBridgeServer.instance.boundPort.takeIf { it > 0 } ?: 8765

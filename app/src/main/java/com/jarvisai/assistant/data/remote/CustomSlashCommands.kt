@@ -2,6 +2,9 @@ package com.jarvisai.assistant.data.remote
 
 import android.content.Context
 import androidx.compose.runtime.mutableStateListOf
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -117,6 +120,8 @@ object CustomSlashCommands {
     )
 
     val commands = mutableStateListOf<CustomSlashCommand>()
+    private val _all = MutableStateFlow<List<CustomSlashCommand>>(emptyList())
+    val all: StateFlow<List<CustomSlashCommand>> = _all.asStateFlow()
     private var appContext: Context? = null
 
     fun init(context: Context) {
@@ -135,10 +140,13 @@ object CustomSlashCommands {
         }
         val seeded = prefs.getStringSet(SEEDED, emptySet()).orEmpty()
         val fresh = DEFAULTS.filter { it.name !in seeded }
-        if (fresh.isEmpty()) return
-        fresh.filter { d -> commands.none { it.name.equals(d.name, ignoreCase = true) } }.forEach { commands.add(it) }
-        prefs.edit().putStringSet(SEEDED, seeded + fresh.map { it.name }).apply()
-        persist()
+        if (fresh.isNotEmpty()) {
+            fresh.filter { d -> commands.none { it.name.equals(d.name, ignoreCase = true) } }.forEach { commands.add(it) }
+            prefs.edit().putStringSet(SEEDED, seeded + fresh.map { it.name }).apply()
+            persist()
+        } else {
+            _all.value = commands.toList()
+        }
     }
 
     fun isDefault(name: String) = DEFAULTS.any { it.name.equals(name, ignoreCase = true) }
@@ -176,6 +184,7 @@ object CustomSlashCommands {
     }
 
     private fun persist() {
+        _all.value = commands.toList()
         val context = appContext ?: return
         val array = JSONArray(commands.map {
             JSONObject().put("name", it.name).put("description", it.description).put("expansion", it.expansion).put("pluginId", it.pluginId).put("skill", it.skill)

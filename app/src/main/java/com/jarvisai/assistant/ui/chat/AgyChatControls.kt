@@ -139,25 +139,26 @@ private fun tokens(n: Int): String = when {
  */
 @Composable
 fun AgyControlsStrip(
-    viewModel: ChatViewModel,
+    agyBackend: com.jarvisai.assistant.data.agent.agy.AgyChatBackend,
+    securityManager: com.jarvisai.assistant.data.agent.agy.AgySecuritySettingsManager,
     isCloud: Boolean,
     hubOnline: Boolean,
     onOpenPermissionSettings: () -> Unit,
     onCompact: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
-    val security by viewModel.globalSecuritySettings.collectAsState()
-    val projects by viewModel.projectsList.collectAsState()
-    val models by viewModel.enabledModels.collectAsState()
-    val selectedId by viewModel.selectedModelId.collectAsState()
-    val context by viewModel.agyBackend.contextUsage.collectAsState()
+    val security by securityManager.globalSecuritySettings.collectAsState()
+    val projects by securityManager.projectsList.collectAsState()
+    val models by agyBackend.enabledModels.collectAsState()
+    val selectedId by agyBackend.selectedModelId.collectAsState()
+    val context by agyBackend.contextUsage.collectAsState()
     // the presets are the hub's settings: read here once the hub answers (the Settings page reads them again when it
     // opens). A hub that just started can miss the first read, so it is tried a few times.
     LaunchedEffect(hubOnline) {
         if (!hubOnline) return@LaunchedEffect
         repeat(3) {
-            if (viewModel.globalSecuritySettings.value != null) return@LaunchedEffect
-            viewModel.loadSecurityAndProjectSettings()
+            if (securityManager.globalSecuritySettings.value != null) return@LaunchedEffect
+            securityManager.loadSecurityAndProjectSettings()
             kotlinx.coroutines.delay(10_000)
         }
     }
@@ -222,7 +223,7 @@ fun AgyControlsStrip(
                     onClick = {
                         presetSheet = false
                         val values = presetValues(p)
-                        if (values != null) viewModel.updateGlobalSecurityPreset(values.first, values.second) else onOpenPermissionSettings()
+                        if (values != null) securityManager.updateGlobalSecurityPreset(values.first, values.second) else onOpenPermissionSettings()
                     }
                 )
             }
@@ -247,7 +248,7 @@ fun AgyControlsStrip(
                     leading = { LevelBars(index + 1, levels.size, AgyAccent) },
                     onClick = {
                         levelSheet = false
-                        viewModel.selectModel(m.id)
+                        agyBackend.selectModel(m.id)
                     }
                 )
             }

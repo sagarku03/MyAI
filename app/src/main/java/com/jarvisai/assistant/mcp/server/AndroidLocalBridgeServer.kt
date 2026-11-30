@@ -28,6 +28,20 @@ class AndroidLocalBridgeServer private constructor() {
 
     companion object {
         private const val TAG = "LocalBridgeServer"
+        const val DEVELOPER_MCP_NAME = "custom_plugin_developer_mcp"
+        const val LEGACY_DEVELOPER_MCP_NAME = "webview_extension_developer_mcp"
+        const val ANDROID_AUTOMATION_MCP_NAME = "android_automation_mcp"
+        const val NOTES_MCP_NAME = "notes_mcp"
+        const val JARVIS_MCP_NAME = "jarvis_mcp"
+        const val THEME_MCP_NAME = "theme_mcp"
+        const val LANGUAGE_MCP_NAME = "language_mcp"
+        const val MINI_APP_DEVELOPER_MCP_NAME = "mini_app_developer_mcp"
+        const val NETWORK_MCP_NAME = "network_mcp"
+
+        fun isDeveloperMcpName(name: String) =
+            name == DEVELOPER_MCP_NAME || name == LEGACY_DEVELOPER_MCP_NAME
+
+        val DEFAULT_PORT: Int get() = com.jarvisai.assistant.data.remote.JarvisHubConfig.ISOLATED_MCP_PORT
         val instance: AndroidLocalBridgeServer by lazy { AndroidLocalBridgeServer() }
     }
 

@@ -224,6 +224,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.coil.compose)
+    implementation(libs.coil.svg)
 
     // --- Sora Code Editor Suite ---
     implementation(libs.sora.editor)

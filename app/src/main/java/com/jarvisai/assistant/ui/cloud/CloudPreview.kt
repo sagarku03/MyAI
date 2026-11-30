@@ -339,7 +339,7 @@ private class SandboxClient(private val conversationId: String, private val onLo
 fun CloudPreviewOverlayHost(
     showChooser: Boolean,
     conversationId: String,
-    currentMessages: List<com.jarvisai.assistant.model.ChatMessageEntity>,
+    currentMessages: List<com.jarvisai.assistant.data.local.ChatMessageEntity>,
     onDismissChooser: () -> Unit,
     onToastError: (String) -> Unit
 ) {

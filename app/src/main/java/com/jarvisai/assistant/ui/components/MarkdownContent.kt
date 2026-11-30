@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.toArgb
 import android.util.Log
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -85,6 +86,7 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.viewinterop.AndroidView
 import ru.noties.jlatexmath.JLatexMathDrawable
 import androidx.compose.ui.text.font.FontFamily
@@ -581,12 +583,15 @@ private val mathDrawableCache = android.util.LruCache<String, JLatexMathDrawable
 fun NativeMathView(
     latex: String,
     isDisplay: Boolean = true,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    textColor: Color? = null,
+    fontSize: TextUnit? = null
 ) {
     val isDark = isAppInDarkTheme()
-    val textColor = if (isDark) android.graphics.Color.parseColor("#ECECF1") else android.graphics.Color.parseColor("#1A1A1A")
+    val resolvedColor = textColor?.toArgb()
+        ?: if (isDark) android.graphics.Color.parseColor("#ECECF1") else android.graphics.Color.parseColor("#1A1A1A")
     val density = LocalDensity.current
-    val textSizePx = with(density) { (if (isDisplay) 18.sp else 15.sp).toPx() }
+    val textSizePx = with(density) { (fontSize ?: if (isDisplay) 18.sp else 15.sp).toPx() }
 
     val cleanLatex = remember(latex) {
         latex.trim()
@@ -602,8 +607,8 @@ fun NativeMathView(
     }
     val isChem = texLatex != cleanLatex
 
-    val cacheKey = remember(texLatex, textColor, textSizePx) { "$textColor|${textSizePx.toInt()}|$texLatex" }
-    val jLatexDrawable = remember(texLatex, textColor, textSizePx, isDark) {
+    val cacheKey = remember(texLatex, resolvedColor, textSizePx) { "$resolvedColor|${textSizePx.toInt()}|$texLatex" }
+    val jLatexDrawable = remember(texLatex, resolvedColor, textSizePx, isDark) {
         mathDrawableCache.get(cacheKey) ?: run {
             // Throwable, not Exception: a recursive \newcommand overflows the stack (StackOverflowError is an Error);
             // the formula then shows as text instead of crashing the app each time the chat opens
@@ -612,7 +617,7 @@ fun NativeMathView(
                 val colorizedLatex = if (isChem) texLatex else colorizeLatexEquation(texLatex, isDark)
                 JLatexMathDrawable.builder(colorizedLatex)
                     .textSize(textSizePx)
-                    .color(textColor)
+                    .color(resolvedColor)
                     .background(android.graphics.Color.TRANSPARENT)
                     .build()
             } catch (_: Throwable) {
@@ -620,7 +625,7 @@ fun NativeMathView(
                     // Fallback: Standard monochrome native LaTeX
                     JLatexMathDrawable.builder(texLatex)
                         .textSize(textSizePx)
-                        .color(textColor)
+                        .color(resolvedColor)
                         .background(android.graphics.Color.TRANSPARENT)
                         .build()
                 } catch (_: Throwable) {

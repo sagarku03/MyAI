@@ -179,17 +179,16 @@ private fun SlashRow(item: SlashCommandItem, group: SlashGroup, query: String, r
             runs -> "runs"
             else -> null
         }
-            tag?.let {
-                Spacer(Modifier.width(8.dp))
-                Surface(shape = RoundedCornerShape(6.dp), color = group.color.copy(alpha = 0.12f)) {
-                    Text(
-                        it,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = group.color,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
+        tag?.let {
+            Spacer(Modifier.width(8.dp))
+            Surface(shape = RoundedCornerShape(6.dp), color = group.color.copy(alpha = 0.12f)) {
+                Text(
+                    it,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = group.color,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
             }
         }
     }
@@ -219,12 +218,12 @@ fun SlashCommandOverlay(
     val builtinDefaults = androidx.compose.runtime.remember(isAntigravityActive) {
         buildList {
             if (isAntigravityActive) {
-                add(SlashCommandItem(command = "/plan", description = "Switch to Planning mode", type = "app"))
-                add(SlashCommandItem(command = "/fast", description = "Switch to Fast mode", type = "app"))
-                add(SlashCommandItem(command = "/compact", description = "Compact conversation context", type = "command"))
-                add(SlashCommandItem(command = "/resume", description = "Resume Antigravity conversation", type = "app"))
-                add(SlashCommandItem(command = "/rewind", description = "Rewind last turn & reset context", type = "app"))
-                add(SlashCommandItem(command = "/workflow", description = "Open rules and workflows", type = "app"))
+                add(SlashCommandItem(name = "plan", command = "/plan", description = "Switch to Planning mode", type = "app"))
+                add(SlashCommandItem(name = "fast", command = "/fast", description = "Switch to Fast mode", type = "app"))
+                add(SlashCommandItem(name = "compact", command = "/compact", description = "Compact conversation context", type = "command"))
+                add(SlashCommandItem(name = "resume", command = "/resume", description = "Resume Antigravity conversation", type = "app"))
+                add(SlashCommandItem(name = "rewind", command = "/rewind", description = "Rewind last turn & reset context", type = "app"))
+                add(SlashCommandItem(name = "workflow", command = "/workflow", description = "Open rules and workflows", type = "app"))
             }
         }
     }
@@ -232,8 +231,9 @@ fun SlashCommandOverlay(
         val byCmd = LinkedHashMap<String, SlashCommandItem>()
         for (c in builtinDefaults) byCmd[c.command.lowercase()] = c
         for (c in customItems) {
-            val cmd = "/${c.name.trimStart('/')}"
-            byCmd[cmd.lowercase()] = SlashCommandItem(command = cmd, description = c.description, type = "custom")
+            val clean = c.name.trimStart('/')
+            val cmd = "/$clean"
+            byCmd[cmd.lowercase()] = SlashCommandItem(name = clean, command = cmd, description = c.description, type = "custom")
         }
         for (c in hubItems) byCmd[c.command.lowercase()] = c
         byCmd.values.toList()

@@ -49,7 +49,7 @@ class AgyHubClient {
     // ==================== CORE DELEGATES ====================
 
     private val csrfManager = AgyCsrfManager.instance
-    private val authService = AgyAuthService.instance
+    private val authService = com.jarvisai.assistant.data.remote.services.AgyAuthService.instance
     private val conversationService = AgyConversationService.instance
     private val chatService = AgyChatService.instance
     private val modelService = AgyModelService.instance

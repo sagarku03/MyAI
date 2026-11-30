@@ -143,7 +143,7 @@ fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, on
 
     val deviceId = remember(context) { com.jarvisai.assistant.data.remote.LocalServerAuth.key(context) }
     val deviceHeaders = if (deviceId.isNotBlank()) mapOf("X-Device-Id" to deviceId) else emptyMap()
-    val bridge = com.jarvisai.assistant.data.remote.AndroidLocalBridgeServer
+    val bridge = com.jarvisai.assistant.mcp.server.AndroidLocalBridgeServer
     fun local(name: String, path: String) = McpDraft(name = name, url = "http://127.0.0.1:${bridge.DEFAULT_PORT}$path", headers = lines(deviceHeaders))
     // the Network Interceptor preset only while it is on (Settings → Network Interceptor)
     val netcapOn by com.jarvisai.assistant.data.netcap.NetcapFeature.active.collectAsState()

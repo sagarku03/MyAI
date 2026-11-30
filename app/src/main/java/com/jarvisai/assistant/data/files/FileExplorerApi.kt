@@ -4,17 +4,24 @@ import android.util.Log
 import com.jarvisai.assistant.data.daemon.IdeApiClient
 import com.jarvisai.assistant.data.preferences.AuthPreferences
 import com.jarvisai.assistant.data.remote.core.LocalDirectProxySelector
+import com.jarvisai.assistant.i18n.L
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
+import okio.source
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.InputStream
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 data class ExplorerEntry(
     val name: String,
@@ -60,7 +67,11 @@ data class ExplorerStat(
     val sniffedMime: String = ""
 )
 
+data class ArchiveEntry(val name: String, val size: Long, val isDir: Boolean)
+
 data class FsResult(val ok: Boolean, val path: String? = null, val error: String? = null, val failed: Int = 0, val count: Int = 0)
+
+enum class ConflictPolicy(val wire: String) { RENAME("rename"), OVERWRITE("overwrite"), SKIP("skip") }
 
 /**
  * Bridge-backed file explorer API (`/api/fs/roots`, `/api/fs/browse`, `/api/fs/stat`, `/api/fs/raw`)
@@ -69,6 +80,7 @@ data class FsResult(val ok: Boolean, val path: String? = null, val error: String
 object FileExplorerApi {
     private const val TAG = "FileExplorerApi"
     private val JSON = "application/json; charset=utf-8".toMediaType()
+    private val OCTET = "application/octet-stream".toMediaType()
 
     private val base: String get() = AuthPreferences.currentBridgeHttpUrl.trimEnd('/')
     private val client: OkHttpClient get() = IdeApiClient.okHttpClient
@@ -222,6 +234,133 @@ object FileExplorerApi {
             }
         } catch (e: Exception) {
             FsResult(false, error = e.message ?: "Download failed")
+        }
+    }
+
+    private fun simple(code: Int, o: JSONObject?): FsResult =
+        if (code == 200 && o?.optBoolean("success") == true) FsResult(true, o.optString("path").ifBlank { null }, count = o.optInt("files"))
+        else FsResult(false, error = o?.err(code) ?: L.files.fileExplorerApi.failed)
+
+    suspend fun create(dir: String, name: String, isDir: Boolean): FsResult =
+        post("/api/fs/new", JSONObject().put("dir", dir).put("name", name).put("isDir", isDir)).let { (c, o) -> simple(c, o) }
+
+    suspend fun rename(path: String, newName: String): FsResult =
+        post("/api/fs/rename", JSONObject().put("path", path).put("newName", newName)).let { (c, o) -> simple(c, o) }
+
+    suspend fun chmod(path: String, mode: String): FsResult =
+        post("/api/fs/chmod", JSONObject().put("path", path).put("mode", mode)).let { (c, o) -> simple(c, o) }
+
+    private fun batch(code: Int, o: JSONObject?, total: Int): FsResult {
+        if (o == null || !o.has("results")) return FsResult(false, error = o?.err(code) ?: L.files.fileExplorerApi.failed, failed = total)
+        val results = o.optJSONArray("results") ?: JSONArray()
+        val firstError = (0 until results.length()).map { results.getJSONObject(it) }
+            .firstOrNull { it.optString("error").isNotBlank() }
+            ?.let { "${File(it.optString("source")).name}: ${it.optString("error")}" }
+        val failed = o.optInt("failed")
+        return FsResult(failed == 0, error = firstError, failed = failed, count = results.length() - failed)
+    }
+
+    suspend fun transfer(sources: List<String>, targetDir: String, move: Boolean, conflict: ConflictPolicy): FsResult =
+        post(
+            "/api/fs/transfer",
+            JSONObject().put("sources", JSONArray(sources)).put("targetDir", targetDir).put("move", move).put("conflict", conflict.wire)
+        ).let { (c, o) -> batch(c, o, sources.size) }
+
+    suspend fun delete(paths: List<String>): FsResult =
+        post("/api/fs/delete", JSONObject().put("paths", JSONArray(paths))).let { (c, o) -> batch(c, o, paths.size) }
+
+    suspend fun compress(sources: List<String>, target: String): FsResult =
+        post("/api/fs/compress", JSONObject().put("sources", JSONArray(sources)).put("target", target)).let { (c, o) -> simple(c, o) }
+
+    suspend fun extract(path: String, targetDir: String? = null): FsResult {
+        val (c, o) = post("/api/fs/extract", JSONObject().put("path", path).put("targetDir", targetDir ?: ""))
+        return if (c == 200 && o?.optBoolean("success") == true) FsResult(true, o.optString("targetDir"), count = o.optInt("files"))
+        else FsResult(false, error = o?.err(c) ?: L.files.fileExplorerApi.extractFailed)
+    }
+
+    suspend fun archiveEntries(path: String): Result<Pair<List<ArchiveEntry>, Boolean>> {
+        val (code, o) = get("/api/fs/archive/list?path=${enc(path)}")
+        if (code != 200 || o == null || !o.optBoolean("success")) return Result.failure(Exception(o?.err(code) ?: "Cannot read archive"))
+        val arr = o.optJSONArray("entries") ?: JSONArray()
+        return Result.success(
+            (0 until arr.length()).map { arr.getJSONObject(it).let { e -> ArchiveEntry(e.optString("name"), e.optLong("size"), e.optBoolean("isDir")) } } to
+                o.optBoolean("truncated")
+        )
+    }
+
+    suspend fun search(dir: String, query: String, includeHidden: Boolean): Result<Pair<List<ExplorerEntry>, Boolean>> {
+        val (code, o) = get("/api/fs/search?dir=${enc(dir)}&q=${enc(query)}&hidden=${if (includeHidden) 1 else 0}", transferClient)
+        if (code != 200 || o == null || !o.optBoolean("success")) return Result.failure(Exception(o?.err(code) ?: "Search failed"))
+        val arr = o.optJSONArray("items") ?: JSONArray()
+        return Result.success((0 until arr.length()).map { parseEntry(arr.getJSONObject(it)) } to o.optBoolean("truncated"))
+    }
+
+    suspend fun searchFileNames(dir: String, query: String, limit: Int = 50, filesOnly: Boolean = true): List<ExplorerEntry> {
+        val hidden = if (query.startsWith(".")) 1 else 0
+        val files = if (filesOnly) 1 else 0
+        val call = client.newCall(
+            Request.Builder()
+                .url("$base/api/fs/search?dir=${enc(dir)}&q=${enc(query)}&hidden=$hidden&files=$files&limit=$limit")
+                .get().build()
+        )
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {
+                    if (!call.isCanceled()) Log.w(TAG, "File name search failed: ${e.message}")
+                    if (cont.isActive) cont.resume(emptyList())
+                }
+
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    val found = runCatching {
+                        response.use { resp ->
+                            if (!resp.isSuccessful) return@use emptyList()
+                            val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("items") ?: JSONArray()
+                            (0 until arr.length()).map { parseEntry(arr.getJSONObject(it)) }.filter { !filesOnly || !it.isDir }
+                        }
+                    }.getOrDefault(emptyList())
+                    if (cont.isActive) cont.resume(found)
+                }
+            })
+        }
+    }
+
+    suspend fun upload(
+        input: () -> InputStream,
+        length: Long,
+        targetPath: String,
+        conflict: String = "rename",
+        onProgress: (Long) -> Unit = {}
+    ): FsResult = withContext(Dispatchers.IO) {
+        val job = coroutineContext[kotlinx.coroutines.Job]
+        val body = object : RequestBody() {
+            override fun contentType() = OCTET
+            override fun contentLength() = if (length > 0) length else -1
+            override fun writeTo(sink: BufferedSink) {
+                input().use { stream ->
+                    val src = stream.source()
+                    var sent = 0L
+                    while (true) {
+                        if (job?.isActive == false) throw java.io.IOException("Upload cancelled")
+                        val n = src.read(sink.buffer, 64 * 1024)
+                        if (n == -1L) break
+                        sent += n
+                        sink.emitCompleteSegments()
+                        onProgress(sent)
+                    }
+                }
+            }
+        }
+        try {
+            val req = Request.Builder().url("$base/api/fs/upload?path=${enc(targetPath)}&conflict=$conflict").post(body).build()
+            transferClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string()
+                val o = runCatching { JSONObject(raw ?: "") }.getOrNull()
+                if (resp.code == 200 && o?.optBoolean("success") == true) FsResult(true, o.optString("path"))
+                else FsResult(false, error = o?.optString("error")?.ifBlank { null } ?: errorOf(resp.code, raw))
+            }
+        } catch (e: Exception) {
+            FsResult(false, error = e.message ?: L.files.fileExplorerApi.uploadFailed)
         }
     }
 }
