@@ -1,11 +1,12 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.226",
-  "version_code": 40226,
-  "tag_name": "v4.0.226",
+  "version_name": "4.0.227",
+  "version_code": 40227,
+  "tag_name": "v4.0.227",
   "channel": "stable",
   "changelog": [
+    "Pre-cache Robolectric SDK jars from GCS mirror in CI to avoid Maven Central 429 rate limits",
     "Fix AuthPreferences and PromptExpansion test calls in Phase4BugFixesAndFeaturesTest",
     "Pass context and resolvedContext into pollLocalCascadeTrajectoryTurn",
     "Extract streamViaLocalCascadeHub and poll helpers to keep streamGenerateContent under JVM 64KB limit",
