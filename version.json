@@ -1,11 +1,12 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.223",
-  "version_code": 40223,
-  "tag_name": "v4.0.223",
+  "version_name": "4.0.224",
+  "version_code": 40224,
+  "tag_name": "v4.0.224",
   "channel": "stable",
   "changelog": [
+    "Extract streamViaLocalCascadeHub and poll helpers to keep streamGenerateContent under JVM 64KB limit",
     "Fix remaining 3 compile errors in SlashCommandOverlay, ChatCommandRunDialog, FileExplorerDialog",
     "Fix CI build errors across scriptAssets, Agy backend, MCP presets, IDE & UI components",
     "feat: full antigem parity, bugfixes, netcap v2, mini-apps, coding-agent chat & unit tests"
