@@ -30,13 +30,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.jarvisai.assistant.data.ide.RunConfiguration
 import com.jarvisai.assistant.i18n.L
+import com.jarvisai.assistant.ide.ActiveCodeEditorRegistry
 import com.jarvisai.assistant.ide.IdeExecutionRequest
 import com.jarvisai.assistant.ide.IdeExecutionRunnerSheet
+import com.jarvisai.assistant.terminal.LocalEnvironmentManager
 import com.jarvisai.assistant.theme.AppColors
 import com.jarvisai.assistant.theme.ClaudeTerracotta
 
@@ -46,6 +50,7 @@ import com.jarvisai.assistant.theme.ClaudeTerracotta
  */
 @Composable
 fun ChatCommandRunDialog(command: String, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     var request by remember { mutableStateOf<IdeExecutionRequest?>(null) }
     val running = request
 
@@ -74,7 +79,19 @@ fun ChatCommandRunDialog(command: String, onDismiss: () -> Unit) {
             CommandConfirmCard(
                 initial = command,
                 onCancel = onDismiss,
-                onRun = { cmd -> request = IdeExecutionRequest(profileName = L.components.chatCommandRun.chatCommand, command = cmd) }
+                onRun = { cmd ->
+                    val projectPath = ActiveCodeEditorRegistry.currentProjectPath
+                        ?: LocalEnvironmentManager.getHomeDir(context).absolutePath
+                    request = IdeExecutionRequest(
+                        title = L.components.chatCommandRun.chatCommand,
+                        projectPath = projectPath,
+                        configuration = RunConfiguration(
+                            name = L.components.chatCommandRun.chatCommand,
+                            type = "terminal",
+                            command = cmd
+                        )
+                    )
+                }
             )
         }
     }

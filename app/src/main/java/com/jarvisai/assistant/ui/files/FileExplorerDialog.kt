@@ -102,7 +102,7 @@ fun FileExplorerDialog(
                             FilterChip(
                                 selected = side == ExplorerSide.BRIDGE,
                                 onClick = { side = ExplorerSide.BRIDGE },
-                                label = { Text(L.files.fileExplorer.files) }
+                                label = { Text(L.common.files) }
                             )
                         }
                     }
