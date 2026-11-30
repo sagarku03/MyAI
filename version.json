@@ -1,11 +1,12 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.227",
-  "version_code": 40227,
-  "tag_name": "v4.0.227",
+  "version_name": "4.0.228",
+  "version_code": 40228,
+  "tag_name": "v4.0.228",
   "channel": "stable",
   "changelog": [
+    "Align Phase4BugFixesAndFeaturesTest assertions with NetcapFeature offMcpAnswer and PromptExpansion tag",
     "Pre-cache Robolectric SDK jars from GCS mirror in CI to avoid Maven Central 429 rate limits",
     "Fix AuthPreferences and PromptExpansion test calls in Phase4BugFixesAndFeaturesTest",
     "Pass context and resolvedContext into pollLocalCascadeTrajectoryTurn",
