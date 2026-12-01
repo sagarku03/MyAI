@@ -208,7 +208,7 @@ class AgyVoiceCascadePipelineTest {
     }
 
     @Test
-    fun ensureCascadeReadyForVoiceCall_sendsValidStartCascadeSchema_resolvesLiveHydrogenModel_andRefreshesMcp() = runBlocking {
+    fun ensureCascadeReadyForVoiceCall_sendsValidStartCascadeSchema_resolvesLiveHydrogenModel_andRefreshesMcp() {
         val cid = "cascade-voice-001"
         runLoopbackServer(
             handler = { req ->
@@ -240,48 +240,50 @@ class AgyVoiceCascadePipelineTest {
                 }
             }
         ) { port, captured ->
-            JarvisHubConfig.setCustomPorts(context, port, port)
-            AuthPreferences.currentHubUrl = "http://127.0.0.1:$port"
+            runBlocking {
+                JarvisHubConfig.setCustomPorts(context, port, port)
+                AuthPreferences.currentHubUrl = "http://127.0.0.1:$port"
 
-            val (effectiveCid, planModel) = apiService.ensureCascadeReadyForVoiceCall(
-                context = context,
-                sessionId = "session-voice-test-1",
-                preferredCascadeId = cid,
-                modelId = "agy:gemini-4-hydrogen-xhigh",
-                workspaceDir = context.filesDir.absolutePath
-            )
+                val (effectiveCid, planModel) = apiService.ensureCascadeReadyForVoiceCall(
+                    context = context,
+                    sessionId = "session-voice-test-1",
+                    preferredCascadeId = cid,
+                    modelId = "agy:gemini-4-hydrogen-xhigh",
+                    workspaceDir = context.filesDir.absolutePath
+                )
 
-            assertEquals(cid, effectiveCid)
-            // MODEL_PLACEHOLDER_M1650 -> 2650 (must NOT silently fall back to M319 = 1319)
-            assertEquals(2650, planModel)
+                assertEquals(cid, effectiveCid)
+                // MODEL_PLACEHOLDER_M1650 -> 2650 (must NOT silently fall back to M319 = 1319)
+                assertEquals(2650, planModel)
 
-            val startReq = captured.firstOrNull { it.path.endsWith("/StartCascade") }
-            assertNotNull("Expected StartCascade RPC call", startReq)
-            val startJson = JSONObject(startReq!!.body)
-            assertTrue("Must send repeated workspaceUris", startJson.has("workspaceUris"))
-            assertTrue("Must send overrideWorkspaceUris", startJson.has("overrideWorkspaceUris"))
-            assertFalse("Must NOT send invalid singular workspaceUri", startJson.has("workspaceUri"))
-            assertFalse("Must NOT send invalid config object in StartCascade", startJson.has("config"))
-            assertEquals("voice-csrf-777", startReq.headers["x-codeium-csrf-token"])
+                val startReq = captured.firstOrNull { it.path.endsWith("/StartCascade") }
+                assertNotNull("Expected StartCascade RPC call", startReq)
+                val startJson = JSONObject(startReq!!.body)
+                assertTrue("Must send repeated workspaceUris", startJson.has("workspaceUris"))
+                assertTrue("Must send overrideWorkspaceUris", startJson.has("overrideWorkspaceUris"))
+                assertFalse("Must NOT send invalid singular workspaceUri", startJson.has("workspaceUri"))
+                assertFalse("Must NOT send invalid config object in StartCascade", startJson.has("config"))
+                assertEquals("voice-csrf-777", startReq.headers["x-codeium-csrf-token"])
 
-            assertFalse(
-                "Must NOT call non-existent UpdateCascadeConfig",
-                captured.any { it.path.endsWith("/UpdateCascadeConfig") }
-            )
-            assertFalse(
-                "Must NOT call non-existent AddTrackedWorkspace",
-                captured.any { it.path.endsWith("/AddTrackedWorkspace") }
-            )
+                assertFalse(
+                    "Must NOT call non-existent UpdateCascadeConfig",
+                    captured.any { it.path.endsWith("/UpdateCascadeConfig") }
+                )
+                assertFalse(
+                    "Must NOT call non-existent AddTrackedWorkspace",
+                    captured.any { it.path.endsWith("/AddTrackedWorkspace") }
+                )
 
-            val refreshReq = captured.firstOrNull { it.path.endsWith("/RefreshMcpServers") }
-            assertNotNull("Expected RefreshMcpServers RPC call", refreshReq)
-            assertEquals("{}", refreshReq!!.body.trim())
-            assertEquals("voice-csrf-777", refreshReq.headers["x-codeium-csrf-token"])
+                val refreshReq = captured.firstOrNull { it.path.endsWith("/RefreshMcpServers") }
+                assertNotNull("Expected RefreshMcpServers RPC call", refreshReq)
+                assertEquals("{}", refreshReq!!.body.trim())
+                assertEquals("voice-csrf-777", refreshReq.headers["x-codeium-csrf-token"])
+            }
         }
     }
 
     @Test
-    fun ensureCascadeReadyForVoiceCall_throwsWhenHubRefusesStartCascade() = runBlocking {
+    fun ensureCascadeReadyForVoiceCall_throwsWhenHubRefusesStartCascade() {
         runLoopbackServer(
             handler = { req ->
                 when {
@@ -302,29 +304,31 @@ class AgyVoiceCascadePipelineTest {
                 }
             }
         ) { port, _ ->
-            JarvisHubConfig.setCustomPorts(context, port, port)
-            AuthPreferences.currentHubUrl = "http://127.0.0.1:$port"
+            runBlocking {
+                JarvisHubConfig.setCustomPorts(context, port, port)
+                AuthPreferences.currentHubUrl = "http://127.0.0.1:$port"
 
-            var thrown: Throwable? = null
-            try {
-                apiService.ensureCascadeReadyForVoiceCall(
-                    context = context,
-                    sessionId = "session-voice-fail",
-                    preferredCascadeId = "cascade-bad-001",
-                    modelId = "gemini-3.8-flash-medium",
-                    workspaceDir = context.filesDir.absolutePath
-                )
-            } catch (t: Throwable) {
-                thrown = t
+                var thrown: Throwable? = null
+                try {
+                    apiService.ensureCascadeReadyForVoiceCall(
+                        context = context,
+                        sessionId = "session-voice-fail",
+                        preferredCascadeId = "cascade-bad-001",
+                        modelId = "gemini-3.8-flash-medium",
+                        workspaceDir = context.filesDir.absolutePath
+                    )
+                } catch (t: Throwable) {
+                    thrown = t
+                }
+
+                assertNotNull("StartCascade failure must not be swallowed silently", thrown)
+                assertTrue(thrown is IllegalStateException)
             }
-
-            assertNotNull("StartCascade failure must not be swallowed silently", thrown)
-            assertTrue(thrown is IllegalStateException)
         }
     }
 
     @Test
-    fun fetchCascadeVoiceSnapshot_usesTrajectoryStepsAndSummaries_andParsesVoiceTagsAndBrowserMcp() = runBlocking {
+    fun fetchCascadeVoiceSnapshot_usesTrajectoryStepsAndSummaries_andParsesVoiceTagsAndBrowserMcp() {
         val cid = "cascade-snapshot-42"
         runLoopbackServer(
             handler = { req ->
@@ -393,40 +397,42 @@ class AgyVoiceCascadePipelineTest {
                 }
             }
         ) { port, captured ->
-            JarvisHubConfig.setCustomPorts(context, port, port)
-            AuthPreferences.currentHubUrl = "http://127.0.0.1:$port"
+            runBlocking {
+                JarvisHubConfig.setCustomPorts(context, port, port)
+                AuthPreferences.currentHubUrl = "http://127.0.0.1:$port"
 
-            val snapshot = apiService.fetchCascadeVoiceSnapshot(cid, context)
-            assertNotNull(snapshot)
-            assertFalse(
-                "Must NOT call non-existent GetCascadeTrajectory",
-                captured.any { it.path.endsWith("/GetCascadeTrajectory") }
-            )
-            assertEquals("Play Song In Browser", snapshot!!.title)
-            assertFalse(snapshot.isRunning)
-            assertEquals(1, snapshot.allTurns.size)
+                val snapshot = apiService.fetchCascadeVoiceSnapshot(cid, context)
+                assertNotNull(snapshot)
+                assertFalse(
+                    "Must NOT call non-existent GetCascadeTrajectory",
+                    captured.any { it.path.endsWith("/GetCascadeTrajectory") }
+                )
+                assertEquals("Play Song In Browser", snapshot!!.title)
+                assertFalse(snapshot.isRunning)
+                assertEquals(1, snapshot.allTurns.size)
 
-            val turn = snapshot.allTurns.first()
-            assertTrue(turn.isVoiceTurn)
-            assertTrue(turn.userTags.contains("voice_turn"))
-            val parsedVoice = VoiceTurn.parse(turn.userRawText, turn.userTags)
-            assertNotNull(parsedVoice)
-            assertEquals("Mere inbuilt browser mein MC Stan song play karo", parsedVoice!!.voiceLine)
-            assertEquals(
-                "Mere inbuilt browser mein MC Stan song play karo",
-                VoiceTurn.displayText(turn.userRawText, turn.userTags)
-            )
-            assertEquals("Need to open YouTube in browser_mcp.", turn.thought)
-            assertEquals("Opening MC Stan song in the in-app browser.", turn.reply)
-            assertTrue(
-                "Expected browser_mcp tool call in turn.toolCalls",
-                turn.toolCalls.any { it.name.contains("browser_open_url") }
-            )
+                val turn = snapshot.allTurns.first()
+                assertTrue(turn.isVoiceTurn)
+                assertTrue(turn.userTags.contains("voice_turn"))
+                val parsedVoice = VoiceTurn.parse(turn.userRawText, turn.userTags)
+                assertNotNull(parsedVoice)
+                assertEquals("Mere inbuilt browser mein MC Stan song play karo", parsedVoice!!.voiceLine)
+                assertEquals(
+                    "Mere inbuilt browser mein MC Stan song play karo",
+                    VoiceTurn.displayText(turn.userRawText, turn.userTags)
+                )
+                assertEquals("Need to open YouTube in browser_mcp.", turn.thought)
+                assertEquals("Opening MC Stan song in the in-app browser.", turn.reply)
+                assertTrue(
+                    "Expected browser_mcp tool call in turn.toolCalls",
+                    turn.toolCalls.any { it.name.contains("browser_open_url") }
+                )
+            }
         }
     }
 
     @Test
-    fun mcpProvisioningAndRefresh_includesJarvisMcpAndBrowserMcp_andJarvisToolsWork() = runBlocking {
+    fun mcpProvisioningAndRefresh_includesJarvisMcpAndBrowserMcp_andJarvisToolsWork() {
         LocalServerManager.provisionEmbeddedMcpConfig(context)
         val specs = McpServersManager.loadConfigSpecs(context)
         assertTrue("browser_mcp must be provisioned", specs.containsKey("browser_mcp"))
@@ -472,32 +478,34 @@ class AgyVoiceCascadePipelineTest {
             )
         ))
 
-        WorkingMemoryBlackboard.put("test_voice_key", "mc_stan")
-        val memRead = JarvisMemoryMcpBridge.callTool(
-            "jarvis_memory_read",
-            JSONObject().put("key", "test_voice_key"),
-            context
-        )
-        assertEquals("mc_stan", memRead.optString("value"))
+        runBlocking {
+            WorkingMemoryBlackboard.put("test_voice_key", "mc_stan")
+            val memRead = JarvisMemoryMcpBridge.callTool(
+                "jarvis_memory_read",
+                JSONObject().put("key", "test_voice_key"),
+                context
+            )
+            assertEquals("mc_stan", memRead.optString("value"))
 
-        val statusRes = JarvisMemoryMcpBridge.callTool(
-            "jarvis_status",
-            JSONObject().put("text", "Playing song"),
-            context
-        )
-        assertTrue(statusRes.optBoolean("ok"))
+            val statusRes = JarvisMemoryMcpBridge.callTool(
+                "jarvis_status",
+                JSONObject().put("text", "Playing song"),
+                context
+            )
+            assertTrue(statusRes.optBoolean("ok"))
 
-        val screenRes = JarvisMemoryMcpBridge.callTool(
-            "jarvis_open_screen",
-            JSONObject().put("screen", "browser"),
-            context
-        )
-        assertTrue(screenRes.optBoolean("ok"))
-        assertEquals(HomeRoute.OpenScreen("browser"), HomeRouter.pendingRoute.value)
+            val screenRes = JarvisMemoryMcpBridge.callTool(
+                "jarvis_open_screen",
+                JSONObject().put("screen", "browser"),
+                context
+            )
+            assertTrue(screenRes.optBoolean("ok"))
+            assertEquals(HomeRoute.OpenScreen("browser"), HomeRouter.pendingRoute.value)
 
-        val stateRes = JarvisMemoryMcpBridge.callTool("jarvis_get_state", JSONObject(), context)
-        assertEquals("Playing song", stateRes.optString("latest_status"))
-        assertTrue(stateRes.has("voice_call"))
-        assertTrue(stateRes.has("browser"))
+            val stateRes = JarvisMemoryMcpBridge.callTool("jarvis_get_state", JSONObject(), context)
+            assertEquals("Playing song", stateRes.optString("latest_status"))
+            assertTrue(stateRes.has("voice_call"))
+            assertTrue(stateRes.has("browser"))
+        }
     }
 }
