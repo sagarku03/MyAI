@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.webkit.MimeTypeMap
 import android.webkit.WebView
@@ -25,25 +27,32 @@ import org.json.JSONTokener
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ThreadLocalRandom
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Full 17-tool Browser MCP implementation matching AntiGem's browser automation architecture:
- * - Rich indented accessibility tree (`browser_read_page`) with self-healing refs (`ref_N`)
- * - Natural-language element finder (`browser_find`)
- * - Full 13-action `browser_computer` (`screenshot`, `left_click`, `right_click`, `double_click`,
- *   `triple_click`, `hover`, `left_click_drag`, `type`, `key`, `scroll`, `scroll_to`, `zoom`, `wait`)
- * - React/framework-safe `browser_form_input`
- * - Multi-step `browser_batch` returning ordered text + images in one round-trip
- * - Live `browser_read_network`, `browser_get_console_logs`, `browser_eval_js`,
- *   `browser_upload_file`, `browser_lock`, `browser_handle_dialog`
- * - Native visual arrow cursor + floating tooltip pill + pulsing indigo glow via [BrowserAgentIndicatorState]
+ * Full 17-tool Browser MCP implementation with 4-pillar architecture:
+ * 1. Speed Engine: Single-inject v11 `page-agent.js` fast path (zero 60KB re-parse per call),
+ *    per-tab persistent `BrowserCdp.session(tab)` with backoff, DOM-interactive page readiness,
+ *    and off-Main-Thread JPEG/Base64/file screenshot pipeline.
+ * 2. Full-Control Accuracy Engine: Tab-verified CDP target binding, unified visualViewport coordinate
+ *    math, `coveredBy` / `coveredByRef` overlay detection, real top-level `await` in `browser_eval_js`,
+ *    direct `elForRef` file upload support, and rich post-action focus/scroll delta reporting.
+ * 3. Human-Like Interaction Engine: Bezier curved pointer approach, inner-box organic micro-jitter,
+ *    natural 52-96ms click/tap hold with realistic touch pressure/radius, S-curve eased touch drags,
+ *    smooth multi-step wheel scrolling, and human-cadence per-character keystrokes.
+ * 4. Stealth & Anti-Bot Hardening: Non-enumerable helper globals, native `fetch`/`XHR` `toString()`,
+ *    dynamic WebView Chromium version sync, document-start `navigator.webdriver` & `window.chrome`
+ *    hardening, on-demand `WebDebug`, and zero `inputmode="none"` DOM mutation footprint.
  */
 object BrowserMcp {
     private const val TAG = "BrowserMcp"
+    private const val PAGE_AGENT_VERSION = 11
 
     const val INSTRUCTIONS =
         "Controls the app's built-in browser (Android WebView tabs) like a person would. " +
@@ -63,8 +72,6 @@ object BrowserMcp {
         "If REA website analysis is enabled and cannot connect, call browser_rea_connect first. " +
         "Omit tab_id to use the active tab; browser_list_tabs lists all tabs."
 
-    private var activeCdpSession: CdpSession? = null
-    private var activeCdpTargetUrl: String = ""
     private var cachedPageAgentScript: String? = null
 
     private data class LastScreenshotFrame(
@@ -135,9 +142,7 @@ object BrowserMcp {
             ?.apply()
         agentLockAllTabs = false
         userUnlockedTabs.clear()
-        runCatching { activeCdpSession?.close() }
-        activeCdpSession = null
-        activeCdpTargetUrl = ""
+        BrowserCdp.releaseAll()
         BrowserAgentIndicatorState.clearAll()
         BrowserAutomationController.unlockAllTabs()
         BrowserSessionManager.instance.clearAllAgentControl()
@@ -183,22 +188,6 @@ object BrowserMcp {
             userUnlockedTabs.add(tabId)
         }
         haltAutomationByUser(context, reason = "User tapped Unlock in browser")
-    }
-
-    private suspend fun getOrConnectCdp(preferredUrl: String = ""): CdpSession? {
-        val current = activeCdpSession
-        if (current != null && !current.closed && (preferredUrl.isBlank() || activeCdpTargetUrl == preferredUrl)) {
-            return current
-        }
-        runCatching { current?.close() }
-        return runCatching {
-            CdpSession.connect(preferredUrl = preferredUrl).also {
-                activeCdpSession = it
-                activeCdpTargetUrl = preferredUrl
-            }
-        }.onFailure {
-            Log.d(TAG, "CDP socket fallback to WebView JS bridge: ${it.message}")
-        }.getOrNull()
     }
 
     private fun prop(type: String, description: String, enumVals: List<String>? = null): JSONObject =
@@ -313,32 +302,34 @@ object BrowserMcp {
             ))
             put(toolDef(
                 "browser_computer",
-                "Use the mouse and keyboard on a tab, and take screenshots. Input is real (trusted) input, like a person's. Target elements by ref (from browser_find / browser_read_page; preferred, it scrolls the element into view) or by coordinate: [x, y] pixels in the latest screenshot of this tab (take one first). Click the centre of elements. Each action reports what it hit and whether the page navigated or opened a tab.\n" +
+                "Use the mouse and keyboard on a tab, and take screenshots. Input is real (trusted) input, like a person's. Target elements by ref (from browser_find / browser_read_page; preferred, it scrolls the element into view) or by coordinate: [x, y] pixels in the latest screenshot of this tab (take one first). Click the centre of elements. Each action reports what it hit, what element has focus, and whether the page navigated.\n" +
                     "Actions:\n" +
                     "* screenshot: see the visible part of the page (sets the coordinate frame for this tab and saves a local image path)\n" +
                     "* left_click / double_click / triple_click / right_click: click ref or coordinate (modifiers like \"ctrl\" or \"shift\" optional)\n" +
                     "* hover: move the mouse over ref or coordinate (menus, tooltips)\n" +
                     "* left_click_drag: drag from start_coordinate to coordinate\n" +
-                    "* type: type text into the focused text field (click it first; nothing is typed if no text field has focus); \\n presses Enter\n" +
+                    "* type: type text into the focused text field (click it first, or pass ref; \\n presses Enter)\n" +
                     "* key: press keys, space-separated: \"Enter\", \"Tab\", \"Escape\", \"Backspace\", \"ArrowDown\", \"ctrl+a\", \"shift+Tab\"; repeat for many presses\n" +
-                    "* scroll: scroll_direction up/down/left/right by scroll_amount wheel ticks (default 3) at coordinate (default: page centre); returns a screenshot\n" +
+                    "* scroll: scroll_direction up/down/left/right by scroll_amount wheel ticks (default 3) at coordinate (default: page centre); returns scroll progress and optional screenshot\n" +
                     "* scroll_to: scroll ref into view\n" +
                     "* zoom: closer look at region [x0, y0, x1, y1] of the latest screenshot (coordinates stay in the full screenshot's frame)\n" +
-                    "* wait: wait duration seconds (max 10) for the page to change",
+                    "* wait: wait up to duration seconds (max 10) for the page to change, or pass text/selector to return as soon as that text or CSS selector appears",
                 listOf("action"),
                 tabId,
                 "action" to prop("string", "What to do", listOf(
                     "screenshot", "left_click", "right_click", "double_click", "triple_click",
                     "hover", "left_click_drag", "type", "key", "scroll", "scroll_to", "zoom", "wait"
                 )),
-                "ref" to prop("string", "Element ref, e.g. ref_12 (clicks, hover, scroll_to)"),
+                "ref" to prop("string", "Element ref, e.g. ref_12 (clicks, hover, type, scroll_to)"),
                 "coordinate" to numberPair("[x, y] in pixels of the latest screenshot (clicks, hover, scroll; drag end point)"),
                 "start_coordinate" to numberPair("[x, y] where left_click_drag starts"),
-                "text" to prop("string", "Text to type (type), or keys to press (key)"),
+                "text" to prop("string", "Text to type (type), keys to press (key), or text to wait for (wait)"),
+                "selector" to prop("string", "Optional CSS selector to wait for when action=\"wait\""),
                 "modifiers" to prop("string", "Keys held during a click: ctrl, shift, alt, meta; combine with + (e.g. \"ctrl+shift\")"),
                 "repeat" to prop("integer", "key: press the sequence this many times (1-100, default 1)"),
                 "scroll_direction" to prop("string", "scroll direction", listOf("up", "down", "left", "right")),
                 "scroll_amount" to prop("integer", "scroll: wheel ticks, 1-10 (default 3)"),
+                "include_screenshot" to prop("boolean", "scroll: capture a screenshot after scrolling (default true standalone, false inside batch)"),
                 "region" to numberPair("zoom: [x0, y0, x1, y1] rectangle in pixels of the latest screenshot", 4),
                 "duration" to prop("number", "wait: seconds, up to 10"),
                 "scale" to prop("number", "screenshot/zoom: 0.1-1 to get a smaller image (fewer tokens); coordinates still use the full-size frame"),
@@ -440,9 +431,19 @@ object BrowserMcp {
         }.onSuccess { cachedPageAgentScript = it }.getOrNull()
     }
 
+    /**
+     * Fast check-before-inject: only sends the 60KB `page-agent.js` payload when `window.__antigemAgent`
+     * is not yet present or has an older version on the current document.
+     */
     private suspend fun ensurePageAgentInjected(context: Context, webView: WebView?) {
         if (webView == null) return
         if (BrowserIdentity.isGoogleSignInUrl(webView.url)) return
+        val alreadyLoaded = evalJsRaw(
+            webView,
+            "(function(){return !!(window.__antigemAgent && window.__antigemAgent.version === $PAGE_AGENT_VERSION);})()",
+            timeoutMs = 1500L
+        )
+        if (alreadyLoaded == "true") return
         val script = readPageAgentScript(context) ?: return
         val injected = CompletableDeferred<Boolean>()
         webView.evaluateJavascript(script) { injected.complete(true) }
@@ -465,12 +466,29 @@ object BrowserMcp {
         return withTimeoutOrNull(timeoutMs) { deferred.await() } ?: ""
     }
 
+    /**
+     * Single-round-trip fast path: executes [callExpr] directly if `window.__antigemAgent` (v11) is already
+     * loaded in the frame, and only injects the 60KB `page-agent.js` script on a cache miss (`__NEED_INJECT__`).
+     */
     private suspend fun callPageAgentJson(context: Context, webView: WebView?, callExpr: String): JSONObject {
-        ensurePageAgentInjected(context, webView)
-        val raw = evalJsRaw(
-            webView,
-            "(function(){ try { if(!window.__antigemAgent) return JSON.stringify({ok:false,error:'page-agent not loaded'}); var r = window.__antigemAgent.$callExpr; return JSON.stringify(r == null ? {} : r); } catch(e){ return JSON.stringify({ok:false,error:String(e && e.message || e)}); } })()"
-        )
+        if (webView == null) return JSONObject().put("ok", false).put("error", "WebView unavailable")
+        if (BrowserIdentity.isGoogleSignInUrl(webView.url)) {
+            return JSONObject().put("ok", false).put("error", "Script injection disabled on Google Sign-In page")
+        }
+        val probeJs = "(function(){ try { var a = window.__antigemAgent; if(!a || a.version !== $PAGE_AGENT_VERSION) return '__NEED_INJECT__'; var r = a.$callExpr; return JSON.stringify(r == null ? {} : r); } catch(e){ return JSON.stringify({ok:false,error:String(e && e.message || e)}); } })()"
+        var raw = evalJsRaw(webView, probeJs)
+        if (raw == "__NEED_INJECT__" || raw.isBlank()) {
+            val script = readPageAgentScript(context)
+            if (script != null) {
+                val injected = CompletableDeferred<Boolean>()
+                webView.evaluateJavascript(script) { injected.complete(true) }
+                withTimeoutOrNull(3000L) { injected.await() }
+            }
+            raw = evalJsRaw(
+                webView,
+                "(function(){ try { if(!window.__antigemAgent) return JSON.stringify({ok:false,error:'page-agent not loaded'}); var r = window.__antigemAgent.$callExpr; return JSON.stringify(r == null ? {} : r); } catch(e){ return JSON.stringify({ok:false,error:String(e && e.message || e)}); } })()"
+            )
+        }
         return runCatching { JSONObject(raw) }.getOrElse { JSONObject().put("ok", false).put("error", raw.ifBlank { "empty JS response" }) }
     }
 
@@ -517,6 +535,20 @@ object BrowserMcp {
         return null
     }
 
+    private fun parseModifiersMask(rawModifiers: String): Int {
+        if (rawModifiers.isBlank()) return 0
+        var mask = 0
+        rawModifiers.split("+", ",", " ").map { it.trim().lowercase() }.forEach { token ->
+            when (token) {
+                "alt", "option" -> mask = mask or BrowserKeys.MODIFIER_ALT
+                "ctrl", "control" -> mask = mask or BrowserKeys.MODIFIER_CTRL
+                "meta", "cmd", "command", "super" -> mask = mask or BrowserKeys.MODIFIER_META
+                "shift" -> mask = mask or BrowserKeys.MODIFIER_SHIFT
+            }
+        }
+        return mask
+    }
+
     private fun showPointerFraction(tab: BrowserTab?, cssX: Double, cssY: Double, vpW: Double, vpH: Double, label: String) {
         val id = tab?.id ?: return
         val w = if (vpW > 1.0) vpW else 390.0
@@ -532,51 +564,155 @@ object BrowserMcp {
         )
     }
 
+    private fun ensureWebViewMeasuredIfNeeded(webView: WebView?) {
+        val wv = webView ?: return
+        if (wv.width <= 0 || wv.height <= 0) {
+            val dm = wv.resources?.displayMetrics
+            val w = (dm?.widthPixels ?: 1080).coerceAtLeast(720)
+            val h = ((dm?.heightPixels ?: 1920) * 0.85f).toInt().coerceAtLeast(1080)
+            wv.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(w, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(h, android.view.View.MeasureSpec.EXACTLY)
+            )
+            wv.layout(0, 0, w, h)
+        }
+    }
+
+    private fun buildFingerEvent(
+        downTime: Long,
+        eventTime: Long,
+        action: Int,
+        x: Float,
+        y: Float,
+        pressure: Float,
+        size: Float
+    ): MotionEvent {
+        val props = arrayOf(MotionEvent.PointerProperties().apply {
+            id = 0
+            toolType = MotionEvent.TOOL_TYPE_FINGER
+        })
+        val coords = arrayOf(MotionEvent.PointerCoords().apply {
+            this.x = x
+            this.y = y
+            this.pressure = pressure
+            this.size = size
+            this.touchMajor = 26f * (0.85f + size)
+            this.touchMinor = 21f * (0.85f + size)
+        })
+        return MotionEvent.obtain(
+            downTime,
+            eventTime,
+            action,
+            1,
+            props,
+            coords,
+            0,
+            0,
+            1f,
+            1f,
+            0,
+            0,
+            InputDevice.SOURCE_TOUCHSCREEN,
+            0
+        )
+    }
+
+    /**
+     * Dispatches a human-like finger tap with realistic touch pressure, touchMajor/touchMinor ellipse,
+     * subtle micro-drift during contact, and natural 54–94ms press hold duration.
+     */
     private suspend fun dispatchTouchTap(webView: WebView?, fx: Double, fy: Double) {
-        if (webView == null || webView.width <= 0 || webView.height <= 0) return
-        val px = (fx.coerceIn(0.0, 1.0) * webView.width).toFloat()
-        val py = (fy.coerceIn(0.0, 1.0) * webView.height).toFloat()
+        if (webView == null) return
+        ensureWebViewMeasuredIfNeeded(webView)
+        if (webView.width <= 0 || webView.height <= 0) return
+        val rng = ThreadLocalRandom.current()
+        val px = (fx.coerceIn(0.005, 0.995) * webView.width).toFloat()
+        val py = (fy.coerceIn(0.005, 0.995) * webView.height).toFloat()
+        val pressure = rng.nextDouble(0.62, 0.86).toFloat()
+        val size = rng.nextDouble(0.18, 0.28).toFloat()
+        val holdMs = rng.nextLong(54L, 94L)
         val downTime = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, px, py, 0)
-        val up = MotionEvent.obtain(downTime, downTime + 45L, MotionEvent.ACTION_UP, px, py, 0)
+
+        val down = buildFingerEvent(downTime, downTime, MotionEvent.ACTION_DOWN, px, py, pressure, size)
+        val midTime = downTime + holdMs / 2
+        val driftX = px + rng.nextDouble(-0.8, 0.8).toFloat()
+        val driftY = py + rng.nextDouble(-0.8, 0.8).toFloat()
+        val move = buildFingerEvent(downTime, midTime, MotionEvent.ACTION_MOVE, driftX, driftY, pressure * 1.04f, size)
+        val up = buildFingerEvent(downTime, downTime + holdMs, MotionEvent.ACTION_UP, driftX, driftY, 0f, size)
+
         runCatching {
             webView.dispatchTouchEvent(down)
-            delay(45L)
+            delay(holdMs / 2)
+            webView.dispatchTouchEvent(move)
+            delay(holdMs - holdMs / 2)
             webView.dispatchTouchEvent(up)
         }
         down.recycle()
+        move.recycle()
         up.recycle()
     }
 
-    private suspend fun dispatchTouchDrag(webView: WebView?, fx0: Double, fy0: Double, fx1: Double, fy1: Double, steps: Int = 12) {
-        if (webView == null || webView.width <= 0 || webView.height <= 0) return
-        val x0 = (fx0.coerceIn(0.0, 1.0) * webView.width).toFloat()
-        val y0 = (fy0.coerceIn(0.0, 1.0) * webView.height).toFloat()
-        val x1 = (fx1.coerceIn(0.0, 1.0) * webView.width).toFloat()
-        val y1 = (fy1.coerceIn(0.0, 1.0) * webView.height).toFloat()
+    /**
+     * Dispatches a smooth human swipe/drag along an ease-in-out S-curve with subtle natural arc
+     * and realistic finger pressure/size instead of a geometric straight line.
+     */
+    private suspend fun dispatchTouchDrag(
+        webView: WebView?,
+        fx0: Double,
+        fy0: Double,
+        fx1: Double,
+        fy1: Double,
+        steps: Int = 14
+    ) {
+        if (webView == null) return
+        ensureWebViewMeasuredIfNeeded(webView)
+        if (webView.width <= 0 || webView.height <= 0) return
+        val rng = ThreadLocalRandom.current()
+        val x0 = (fx0.coerceIn(0.01, 0.99) * webView.width).toFloat()
+        val y0 = (fy0.coerceIn(0.01, 0.99) * webView.height).toFloat()
+        val x1 = (fx1.coerceIn(0.01, 0.99) * webView.width).toFloat()
+        val y1 = (fy1.coerceIn(0.01, 0.99) * webView.height).toFloat()
+        val arcX = rng.nextDouble(-10.0, 10.0).toFloat()
+        val arcY = rng.nextDouble(-8.0, 8.0).toFloat()
+        val basePressure = rng.nextDouble(0.65, 0.85).toFloat()
+        val baseSize = rng.nextDouble(0.19, 0.27).toFloat()
+
         val downTime = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x0, y0, 0)
+        val down = buildFingerEvent(downTime, downTime, MotionEvent.ACTION_DOWN, x0, y0, basePressure, baseSize)
         runCatching { webView.dispatchTouchEvent(down) }
         down.recycle()
+
         for (i in 1..steps) {
-            delay(18L)
-            val t = i.toFloat() / steps.toFloat()
-            val move = MotionEvent.obtain(
+            delay(rng.nextLong(13L, 22L))
+            val rawT = i.toFloat() / steps.toFloat()
+            // Smoothstep ease-in-out curve: 3t^2 - 2t^3
+            val t = rawT * rawT * (3f - 2f * rawT)
+            val bell = 4f * rawT * (1f - rawT)
+            val cx = x0 + (x1 - x0) * t + arcX * bell
+            val cy = y0 + (y1 - y0) * t + arcY * bell
+            val move = buildFingerEvent(
                 downTime,
                 SystemClock.uptimeMillis(),
                 MotionEvent.ACTION_MOVE,
-                x0 + (x1 - x0) * t,
-                y0 + (y1 - y0) * t,
-                0
+                cx,
+                cy,
+                (basePressure + 0.08f * bell).coerceAtMost(1f),
+                baseSize
             )
             runCatching { webView.dispatchTouchEvent(move) }
             move.recycle()
         }
-        val up = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x1, y1, 0)
+        delay(rng.nextLong(14L, 26L))
+        val up = buildFingerEvent(downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x1, y1, 0f, baseSize)
         runCatching { webView.dispatchTouchEvent(up) }
         up.recycle()
     }
 
+    /**
+     * Captures a tab screenshot and offloads bitmap scaling, JPEG compression, Base64 encoding,
+     * and disk persistence to background threads (`Dispatchers.Default` / `Dispatchers.IO`) so
+     * the UI thread never stutters. Falls back to per-tab CDP `Page.captureScreenshot` if needed.
+     */
     private suspend fun captureTabScreenshot(
         context: Context,
         manager: BrowserSessionManager,
@@ -597,12 +733,12 @@ object BrowserMcp {
 
         if (rawBitmap == null) {
             val cdpB64 = runCatching {
-                getOrConnectCdp(targetTab.url)?.captureScreenshotBase64(quality = 78).orEmpty()
+                BrowserCdp.session(targetTab)?.captureScreenshotBase64(quality = 78).orEmpty()
             }.getOrDefault("")
             if (cdpB64.isBlank()) {
                 return JSONObject().put("error", "Failed to capture screenshot: WebView has no active frame")
             }
-            val savedFile = saveBase64Capture(context, cdpB64)
+            val savedFile = withContext(Dispatchers.IO) { saveBase64Capture(context, cdpB64) }
             return JSONObject()
                 .put("tab_id", targetTab.id)
                 .put("url", targetTab.url)
@@ -611,41 +747,52 @@ object BrowserMcp {
                 .put("image_base64", cdpB64)
         }
 
-        var workingBitmap = rawBitmap
-        if (cropRegion != null && cropRegion.length() >= 4) {
-            val x0 = cropRegion.optDouble(0, 0.0).roundToInt().coerceIn(0, rawBitmap.width - 1)
-            val y0 = cropRegion.optDouble(1, 0.0).roundToInt().coerceIn(0, rawBitmap.height - 1)
-            val x1 = cropRegion.optDouble(2, rawBitmap.width.toDouble()).roundToInt().coerceIn(x0 + 1, rawBitmap.width)
-            val y1 = cropRegion.optDouble(3, rawBitmap.height.toDouble()).roundToInt().coerceIn(y0 + 1, rawBitmap.height)
-            workingBitmap = Bitmap.createBitmap(rawBitmap, x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+        data class EncodedCapture(
+            val finalBitmap: Bitmap,
+            val outW: Int,
+            val outH: Int,
+            val b64: String,
+            val savedPath: String
+        )
+
+        val encoded = withContext(Dispatchers.Default) {
+            var workingBitmap = rawBitmap
+            if (cropRegion != null && cropRegion.length() >= 4) {
+                val x0 = cropRegion.optDouble(0, 0.0).roundToInt().coerceIn(0, rawBitmap.width - 1)
+                val y0 = cropRegion.optDouble(1, 0.0).roundToInt().coerceIn(0, rawBitmap.height - 1)
+                val x1 = cropRegion.optDouble(2, rawBitmap.width.toDouble()).roundToInt().coerceIn(x0 + 1, rawBitmap.width)
+                val y1 = cropRegion.optDouble(3, rawBitmap.height.toDouble()).roundToInt().coerceIn(y0 + 1, rawBitmap.height)
+                workingBitmap = Bitmap.createBitmap(rawBitmap, x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+            }
+
+            val clampedScale = scale.coerceIn(0.15, 1.0)
+            val maxDim = 1280
+            val baseRatio = min(1.0, maxDim.toDouble() / max(workingBitmap.width, workingBitmap.height).toDouble())
+            val finalRatio = baseRatio * clampedScale
+            val outW = max(1, (workingBitmap.width * finalRatio).roundToInt())
+            val outH = max(1, (workingBitmap.height * finalRatio).roundToInt())
+            val finalBitmap = if (outW != workingBitmap.width || outH != workingBitmap.height) {
+                Bitmap.createScaledBitmap(workingBitmap, outW, outH, true)
+            } else {
+                workingBitmap
+            }
+
+            val baos = ByteArrayOutputStream()
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, 78, baos)
+            val jpegBytes = baos.toByteArray()
+            val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
+            val savedFile = withContext(Dispatchers.IO) { saveBytesCapture(context, jpegBytes) }
+            EncodedCapture(finalBitmap, outW, outH, b64, savedFile?.absolutePath.orEmpty())
         }
 
-        val clampedScale = scale.coerceIn(0.15, 1.0)
-        val maxDim = 1280
-        val baseRatio = min(1.0, maxDim.toDouble() / max(workingBitmap.width, workingBitmap.height).toDouble())
-        val finalRatio = baseRatio * clampedScale
-        val outW = max(1, (workingBitmap.width * finalRatio).roundToInt())
-        val outH = max(1, (workingBitmap.height * finalRatio).roundToInt())
-        val finalBitmap = if (outW != workingBitmap.width || outH != workingBitmap.height) {
-            Bitmap.createScaledBitmap(workingBitmap, outW, outH, true)
-        } else {
-            workingBitmap
-        }
-
-        val baos = ByteArrayOutputStream()
-        finalBitmap.compress(Bitmap.CompressFormat.JPEG, 78, baos)
-        val jpegBytes = baos.toByteArray()
-        val b64 = Base64.encodeToString(jpegBytes, Base64.NO_WRAP)
-
-        val savedFile = saveBytesCapture(context, jpegBytes)
         if (cropRegion == null) {
             lastScreenshots[targetTab.id] = LastScreenshotFrame(
-                bitmap = finalBitmap,
-                imageWidth = outW,
-                imageHeight = outH,
+                bitmap = encoded.finalBitmap,
+                imageWidth = encoded.outW,
+                imageHeight = encoded.outH,
                 viewportWidthCss = vpW,
                 viewportHeightCss = vpH,
-                savedPath = savedFile?.absolutePath.orEmpty()
+                savedPath = encoded.savedPath
             )
         }
 
@@ -653,17 +800,16 @@ object BrowserMcp {
             .put("tab_id", targetTab.id)
             .put("url", targetTab.url)
             .put("title", targetTab.title)
-            .put("width", outW)
-            .put("height", outH)
-            .put("saved_path", savedFile?.absolutePath.orEmpty())
-            .put("text", "Screenshot captured (${outW}x${outH}) of ${targetTab.title.ifBlank { targetTab.url }}. Local path: ${savedFile?.absolutePath.orEmpty()}")
-            .put("image_base64", b64)
+            .put("width", encoded.outW)
+            .put("height", encoded.outH)
+            .put("saved_path", encoded.savedPath)
+            .put("text", "Screenshot captured (${encoded.outW}x${encoded.outH}) of ${targetTab.title.ifBlank { targetTab.url }}. Local path: ${encoded.savedPath}")
+            .put("image_base64", encoded.b64)
     }
 
     private fun saveBytesCapture(context: Context, bytes: ByteArray): File? {
         return runCatching {
             val dir = File(context.filesDir, "browser_captures").apply { mkdirs() }
-            // Keep capture folder tidy (latest 40 shots)
             val existing = dir.listFiles()?.sortedByDescending { it.lastModified() }.orEmpty()
             if (existing.size > 40) {
                 existing.drop(40).forEach { runCatching { it.delete() } }
@@ -679,6 +825,24 @@ object BrowserMcp {
             val bytes = Base64.decode(b64, Base64.DEFAULT)
             saveBytesCapture(context, bytes)
         }.getOrNull()
+    }
+
+    /**
+     * Appends compact post-action focus & page telemetry (`focused`, `focused_ref`, `focused_editable`)
+     * so the AI knows immediately if an input was focused or changed without needing an extra
+     * `browser_read_page` turn.
+     */
+    private suspend fun attachFocusSnapshot(context: Context, tab: BrowserTab, target: JSONObject): JSONObject {
+        val fi = callPageAgentJson(context, tab.webView, "focusInfo()")
+        if (fi.optBoolean("ok", false)) {
+            val desc = fi.optString("desc", "")
+            val fRef = fi.optString("ref", "")
+            val editable = fi.optBoolean("editable", false)
+            if (desc.isNotBlank()) target.put("focused", desc)
+            if (fRef.isNotBlank()) target.put("focused_ref", fRef)
+            target.put("focused_editable", editable)
+        }
+        return target
     }
 
     suspend fun executeTool(context: Context, name: String, args: JSONObject): JSONObject = withContext(Dispatchers.Main) {
@@ -765,7 +929,6 @@ object BrowserMcp {
         }
 
         try {
-            // If an unanswered JS dialog is open and caller isn't handling it, warn cleanly
             val dialogTab = manager.listTabs().firstOrNull { it.activeJsDialog != null }
             if (dialogTab != null && name != "browser_handle_dialog" && name != "browser_list_tabs" && name != "browser_lock" && name != "browser_rea_connect") {
                 val dlg = dialogTab.activeJsDialog!!
@@ -845,7 +1008,6 @@ object BrowserMcp {
                             if (!moved) {
                                 return@withContext JSONObject().put("error", "This tab has no ${if (url.equals("back", true)) "earlier" else "later"} page in its history.")
                             }
-                            delay(250L)
                             target
                         }
                         else -> {
@@ -865,15 +1027,18 @@ object BrowserMcp {
                         manager.setTouchLocked(true)
                     }
                     BrowserAgentIndicatorState.activity(tab.id, initialLabel)
-                    manager.awaitTabReady(tab.id, timeoutMs = 10_000L)
-                    delay(250L)
+                    manager.awaitTabReady(tab.id, timeoutMs = 7_500L)
                     ensurePageAgentInjected(context, tab.webView)
+                    val actualUrl = tab.webView?.url?.takeIf { it.isNotBlank() } ?: tab.url.ifBlank { url }
+                    val actualTitle = tab.webView?.title?.takeIf { it.isNotBlank() } ?: tab.title
+                    tab.url = actualUrl
+                    if (actualTitle.isNotBlank()) tab.title = actualTitle
                     JSONObject()
                         .put("status", "success")
                         .put("tab_id", tab.id)
                         .put("tabId", tab.id)
-                        .put("url", tab.url.ifBlank { url })
-                        .put("title", tab.title)
+                        .put("url", actualUrl)
+                        .put("title", actualTitle)
                         .put("visibleInAppBrowser", true)
                 }
 
@@ -887,6 +1052,7 @@ object BrowserMcp {
                     val targetId = extractTabId(args)
                     lastScreenshots.remove(targetId)
                     BrowserAgentIndicatorState.clear(targetId)
+                    BrowserCdp.release(targetId)
                     manager.closeTab(targetId)
                     JSONObject().put("closed", true).put("tab_id", targetId)
                 }
@@ -899,7 +1065,7 @@ object BrowserMcp {
                         else -> !(manager.getTab(targetId)?.desktopMode ?: false)
                     }
                     manager.setDesktopMode(targetId, isDesktop)
-                    delay(400L)
+                    manager.awaitTabReady(targetId, timeoutMs = 4_000L)
                     JSONObject()
                         .put("success", true)
                         .put("tab_id", targetId)
@@ -910,7 +1076,7 @@ object BrowserMcp {
                 "browser_read_page" -> {
                     val tab = resolvedActiveTab?.takeIf { !it.isHomePage && it.webView != null }
                         ?: manager.openAgentUrl("https://www.google.com").also {
-                            manager.awaitTabReady(it.id, timeoutMs = 6000L)
+                            manager.awaitTabReady(it.id, timeoutMs = 5_000L)
                         }
                     BrowserAgentIndicatorState.activity(tab.id, extractSummary(args, "Reading the page"))
                     val filter = args.optString("filter", "all").let { if (it == "interactive") "interactive" else "all" }
@@ -986,15 +1152,15 @@ object BrowserMcp {
                         ?: return@withContext JSONObject().put("error", "No active browser tab")
                     val valueObj = args.opt("value")
                     val label = extractSummary(args, "Filling $ref")
+                    // Single JS call: resolve returns vw and vh directly, avoiding a second viewport() round-trip
                     val resolvedPt = callPageAgentJson(context, tab.webView, "resolve(${JSONObject.quote(ref)}, true)")
-                    val vp = callPageAgentJson(context, tab.webView, "viewport()")
                     if (resolvedPt.optBoolean("ok", false)) {
                         showPointerFraction(
                             tab,
                             resolvedPt.optDouble("x", 180.0),
                             resolvedPt.optDouble("y", 240.0),
-                            vp.optDouble("w", 390.0),
-                            vp.optDouble("h", 800.0),
+                            resolvedPt.optDouble("vw", 390.0),
+                            resolvedPt.optDouble("vh", 800.0),
                             label
                         )
                     } else {
@@ -1008,11 +1174,12 @@ object BrowserMcp {
                     }
                     val res = callPageAgentJson(context, tab.webView, "formInput(${JSONObject.quote(ref)}, $jsVal)")
                     if (res.optBoolean("ok", false)) {
-                        JSONObject()
+                        val out = JSONObject()
                             .put("status", "success")
                             .put("tab_id", tab.id)
                             .put("ref", ref)
                             .put("result", res.optString("text", "Updated $ref"))
+                        attachFocusSnapshot(context, tab, out)
                     } else {
                         JSONObject()
                             .put("error", res.optString("error", "Failed to fill $ref"))
@@ -1028,28 +1195,7 @@ object BrowserMcp {
                     val tab = resolvedActiveTab?.takeIf { it.webView != null }
                         ?: return@withContext JSONObject().put("error", "No active browser tab")
                     BrowserAgentIndicatorState.activity(tab.id, extractSummary(args, "Running a script"))
-                    val wrapped = """
-                        (function() {
-                            try {
-                                var __r = (function() { return ($script); })();
-                                return JSON.stringify({ ok: true, value: __r === undefined ? null : __r });
-                            } catch (e1) {
-                                try {
-                                    var __r2 = (function() { $script })();
-                                    return JSON.stringify({ ok: true, value: __r2 === undefined ? null : __r2 });
-                                } catch (e2) {
-                                    return JSON.stringify({ ok: false, error: String(e2 && e2.message || e2) });
-                                }
-                            }
-                        })()
-                    """.trimIndent()
-                    val raw = evalJsRaw(tab.webView, wrapped)
-                    val parsed = runCatching { JSONObject(raw) }.getOrNull()
-                    if (parsed != null && parsed.optBoolean("ok", false)) {
-                        JSONObject().put("tab_id", tab.id).put("result", parsed.opt("value") ?: JSONObject.NULL)
-                    } else {
-                        JSONObject().put("tab_id", tab.id).put("error", parsed?.optString("error") ?: raw)
-                    }
+                    evaluateTabJsAsync(tab, script)
                 }
 
                 "browser_get_console_logs" -> {
@@ -1074,6 +1220,7 @@ object BrowserMcp {
                     JSONObject()
                         .put("tab_id", tab.id)
                         .put("url", tab.url)
+                        .put("title", tab.title)
                         .put("count", filtered.size)
                         .put("logs", JSONArray(filtered))
                 }
@@ -1111,30 +1258,36 @@ object BrowserMcp {
                     if (paths.isEmpty()) return@withContext JSONObject().put("error", "Missing file_paths")
 
                     ensurePageAgentInjected(context, tab.webView)
-                    val payloadArr = JSONArray()
-                    val homeDir = context.filesDir
-                    for (rawPath in paths.take(20)) {
-                        val f = when {
-                            rawPath.startsWith("~/") -> File(homeDir, rawPath.removePrefix("~/"))
-                            rawPath.startsWith("/") -> File(rawPath)
-                            else -> File(homeDir, rawPath)
+                    val payloadArr = withContext(Dispatchers.IO) {
+                        val arr = JSONArray()
+                        val homeDir = context.filesDir
+                        for (rawPath in paths.take(20)) {
+                            val f = when {
+                                rawPath.startsWith("~/") -> File(homeDir, rawPath.removePrefix("~/"))
+                                rawPath.startsWith("/") -> File(rawPath)
+                                else -> File(homeDir, rawPath)
+                            }
+                            if (!f.exists() || !f.canRead()) {
+                                return@withContext Result.failure<JSONArray>(IllegalArgumentException("File not found or unreadable: $rawPath"))
+                            }
+                            if (f.length() > 25L * 1024L * 1024L) {
+                                return@withContext Result.failure<JSONArray>(IllegalArgumentException("File exceeds 25 MiB limit: ${f.name}"))
+                            }
+                            val ext = f.extension.lowercase()
+                            val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+                            val b64 = Base64.encodeToString(f.readBytes(), Base64.NO_WRAP)
+                            arr.put(
+                                JSONObject()
+                                    .put("name", f.name)
+                                    .put("mime", mime)
+                                    .put("base64", b64)
+                            )
                         }
-                        if (!f.exists() || !f.canRead()) {
-                            return@withContext JSONObject().put("error", "File not found or unreadable: $rawPath")
-                        }
-                        if (f.length() > 25L * 1024L * 1024L) {
-                            return@withContext JSONObject().put("error", "File exceeds 25 MiB limit: ${f.name}")
-                        }
-                        val ext = f.extension.lowercase()
-                        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
-                        val b64 = Base64.encodeToString(f.readBytes(), Base64.NO_WRAP)
-                        payloadArr.put(
-                            JSONObject()
-                                .put("name", f.name)
-                                .put("mime", mime)
-                                .put("base64", b64)
-                        )
+                        Result.success(arr)
+                    }.getOrElse { err ->
+                        return@withContext JSONObject().put("error", err.message ?: "File read failed")
                     }
+
                     val ref = args.optString("ref", "")
                     val selector = args.optString("selector", "")
                     BrowserAgentIndicatorState.activity(tab.id, extractSummary(args, "Uploading ${paths.size} file(s)"))
@@ -1238,10 +1391,20 @@ object BrowserMcp {
                         val item = actions.optJSONObject(i) ?: continue
                         val stepTool = item.optString("name", item.optString("tool", "")).trim()
                         if (stepTool.isBlank() || stepTool == "browser_batch") continue
-                        val stepInput = item.optJSONObject("input")
+                        val rawInput = item.optJSONObject("input")
                             ?: item.optJSONObject("arguments")
                             ?: item.optJSONObject("args")
                             ?: item
+                        val stepInput = JSONObject(rawInput.toString())
+                        // Inside a batch, skip automatic mid-batch scroll screenshots unless it's the final step
+                        // or caller explicitly asked for include_screenshot=true
+                        if (stepTool == "browser_computer" &&
+                            stepInput.optString("action", "").equals("scroll", ignoreCase = true) &&
+                            i < actions.length() - 1 &&
+                            !stepInput.has("include_screenshot")
+                        ) {
+                            stepInput.put("include_screenshot", false)
+                        }
                         val stepRes = executeTool(context, stepTool, stepInput)
                         val stepImg = stepRes.optString("image_base64", "").trim()
                         if (stepImg.isNotBlank()) {
@@ -1276,6 +1439,103 @@ object BrowserMcp {
         }
     }
 
+    /**
+     * Evaluates arbitrary JavaScript with full support for top-level `await` and Promises:
+     * 1. Uses per-tab CDP `Runtime.evaluate` with `awaitPromise: true` when attached.
+     * 2. Falls back to an async Promise mailbox on `window` so `await fetch(...)` works even without CDP.
+     */
+    private suspend fun evaluateTabJsAsync(tab: BrowserTab, script: String): JSONObject {
+        val asyncWrapped = """
+            (async function() {
+                try {
+                    var __r = await (async function() { return ($script); })();
+                    return JSON.stringify({ ok: true, value: __r === undefined ? null : __r });
+                } catch (e1) {
+                    try {
+                        var __r2 = await (async function() { $script })();
+                        return JSON.stringify({ ok: true, value: __r2 === undefined ? null : __r2 });
+                    } catch (e2) {
+                        return JSON.stringify({ ok: false, error: String(e2 && e2.message || e2) });
+                    }
+                }
+            })()
+        """.trimIndent()
+
+        // Try CDP Runtime.evaluate(awaitPromise=true) first
+        val cdp = BrowserCdp.session(tab)
+        if (cdp != null) {
+            val cdpResult = runCatching {
+                val res = cdp.send(
+                    "Runtime.evaluate",
+                    JSONObject()
+                        .put("expression", asyncWrapped)
+                        .put("awaitPromise", true)
+                        .put("returnByValue", true),
+                    timeoutMs = 10_000L
+                )
+                res.optJSONObject("result")?.optString("value", "").orEmpty()
+            }.getOrDefault("")
+            if (cdpResult.isNotBlank()) {
+                val parsed = runCatching { JSONObject(cdpResult) }.getOrNull()
+                if (parsed != null) {
+                    return if (parsed.optBoolean("ok", false)) {
+                        JSONObject().put("tab_id", tab.id).put("result", parsed.opt("value") ?: JSONObject.NULL)
+                    } else {
+                        JSONObject().put("tab_id", tab.id).put("error", parsed.optString("error", "Script failed"))
+                    }
+                }
+            }
+        }
+
+        // Fallback: WebView async mailbox supporting top-level await & Promises
+        val boxId = "ag_eval_" + UUID.randomUUID().toString().replace("-", "")
+        val launchJs = """
+            (function() {
+                try {
+                    if (!window.__agEvalMailbox) {
+                        Object.defineProperty(window, '__agEvalMailbox', { value: {}, configurable: true, writable: true, enumerable: false });
+                    }
+                    window.__agEvalMailbox['$boxId'] = '__PENDING__';
+                    $asyncWrapped.then(function(resStr) {
+                        window.__agEvalMailbox['$boxId'] = resStr;
+                    }, function(err) {
+                        window.__agEvalMailbox['$boxId'] = JSON.stringify({ ok: false, error: String(err && err.message || err) });
+                    });
+                    return 'started';
+                } catch (e) {
+                    return JSON.stringify({ ok: false, error: String(e && e.message || e) });
+                }
+            })()
+        """.trimIndent()
+
+        val started = evalJsRaw(tab.webView, launchJs, timeoutMs = 3_000L)
+        if (started != "started") {
+            val errObj = runCatching { JSONObject(started) }.getOrNull()
+            return JSONObject().put("tab_id", tab.id).put("error", errObj?.optString("error") ?: started)
+        }
+
+        val deadline = SystemClock.elapsedRealtime() + 9_000L
+        var rawOut = ""
+        while (SystemClock.elapsedRealtime() < deadline) {
+            val poll = evalJsRaw(
+                tab.webView,
+                "(function(){ var m = window.__agEvalMailbox; if(!m) return ''; var v = m['$boxId']; if(v && v !== '__PENDING__'){ delete m['$boxId']; return v; } return '__PENDING__'; })()",
+                timeoutMs = 1_500L
+            )
+            if (poll != "__PENDING__") {
+                rawOut = poll
+                break
+            }
+            delay(45L)
+        }
+        val parsed = runCatching { JSONObject(rawOut) }.getOrNull()
+        return if (parsed != null && parsed.optBoolean("ok", false)) {
+            JSONObject().put("tab_id", tab.id).put("result", parsed.opt("value") ?: JSONObject.NULL)
+        } else {
+            JSONObject().put("tab_id", tab.id).put("error", parsed?.optString("error") ?: rawOut.ifBlank { "Async script timed out" })
+        }
+    }
+
     private suspend fun executeComputerAction(
         context: Context,
         manager: BrowserSessionManager,
@@ -1287,19 +1547,50 @@ object BrowserMcp {
 
         if (action == "wait") {
             val sec = args.optDouble("duration", 1.5).coerceIn(0.1, 10.0)
-            val label = extractSummary(args, "Waiting ${String.format("%.1f", sec)}s")
+            val waitText = args.optString("text", "").trim()
+            val waitSelector = args.optString("selector", "").trim()
+            val label = extractSummary(
+                args,
+                when {
+                    waitText.isNotBlank() -> "Waiting for \"${waitText.take(22)}\""
+                    waitSelector.isNotBlank() -> "Waiting for ${waitSelector.take(22)}"
+                    else -> "Waiting ${String.format("%.1f", sec)}s"
+                }
+            )
             tab?.id?.let { BrowserAgentIndicatorState.activity(it, label) }
-            delay((sec * 1000.0).toLong())
+            val startMs = SystemClock.elapsedRealtime()
+            val maxMs = (sec * 1000.0).toLong()
+            if (tab?.webView != null && (waitText.isNotBlank() || waitSelector.isNotBlank())) {
+                while (SystemClock.elapsedRealtime() - startMs < maxMs) {
+                    val checkJs = """
+                        (function() {
+                            try {
+                                var sel = ${JSONObject.quote(waitSelector)};
+                                var txt = ${JSONObject.quote(waitText.lowercase())};
+                                if (sel && document.querySelector(sel)) return true;
+                                if (txt && document.body && (document.body.innerText || '').toLowerCase().indexOf(txt) >= 0) return true;
+                                return false;
+                            } catch (e) { return false; }
+                        })()
+                    """.trimIndent()
+                    if (evalJsRaw(tab.webView, checkJs, timeoutMs = 800L) == "true") {
+                        val elapsedSec = (SystemClock.elapsedRealtime() - startMs) / 1000.0
+                        return JSONObject()
+                            .put("status", "condition_met")
+                            .put("duration", elapsedSec)
+                            .put("tab_id", tab.id)
+                    }
+                    delay(120L)
+                }
+            } else {
+                delay(maxMs)
+            }
             return JSONObject().put("status", "waited").put("duration", sec).put("tab_id", tab?.id.orEmpty())
         }
 
         if (tab == null) {
             return JSONObject().put("error", "No active webpage loaded. Call browser_open_url first.")
         }
-
-        val vp = callPageAgentJson(context, tab.webView, "viewport()")
-        val vpW = vp.optDouble("w", 390.0).takeIf { it > 0 } ?: 390.0
-        val vpH = vp.optDouble("h", 800.0).takeIf { it > 0 } ?: 800.0
 
         return when (action) {
             "screenshot" -> {
@@ -1318,25 +1609,49 @@ object BrowserMcp {
 
             "left_click", "double_click", "triple_click", "right_click" -> {
                 val ref = args.optString("ref", "").trim()
-                val beforeUrl = tab.url
+                val beforeUrl = tab.webView?.url?.takeIf { it.isNotBlank() } ?: tab.url
                 var targetX: Double? = null
                 var targetY: Double? = null
+                var vpW = 390.0
+                var vpH = 800.0
                 var targetDesc = ref.ifBlank { "page point" }
+                var coveredBy = ""
+                var coveredByRef = ""
 
                 if (ref.isNotBlank()) {
                     val res = callPageAgentJson(context, tab.webView, "resolve(${JSONObject.quote(ref)}, true)")
                     if (!res.optBoolean("ok", false)) {
                         return JSONObject().put("error", res.optString("error", "Element $ref not found"))
                     }
+                    if (res.optBoolean("fileInput", false)) {
+                        return JSONObject().put(
+                            "error",
+                            "Element $ref (${res.optString("desc", "file input")}) opens a file chooser. Use browser_upload_file with ref=\"$ref\" instead of clicking it."
+                        )
+                    }
+                    vpW = res.optDouble("vw", 390.0).takeIf { it > 0 } ?: 390.0
+                    vpH = res.optDouble("vh", 800.0).takeIf { it > 0 } ?: 800.0
                     targetX = res.optDouble("x", vpW / 2.0)
                     targetY = res.optDouble("y", vpH / 2.0)
-                    targetDesc = res.optString("desc", ref)
+                    targetDesc = res.optString("desc", ref) + res.optString("note", "")
+                    coveredBy = res.optString("coveredBy", "")
+                    coveredByRef = res.optString("coveredByRef", "")
                 } else {
+                    val vp = callPageAgentJson(context, tab.webView, "viewport()")
+                    vpW = vp.optDouble("w", 390.0).takeIf { it > 0 } ?: 390.0
+                    vpH = vp.optDouble("h", 800.0).takeIf { it > 0 } ?: 800.0
                     val pt = resolveCoordinates(tab.id, args, vpW, vpH)
                     if (pt != null) {
                         targetX = pt.first
                         targetY = pt.second
                         val hit = callPageAgentJson(context, tab.webView, "hitTest(${pt.first}, ${pt.second})")
+                        if (hit.optBoolean("fileInput", false)) {
+                            val hitRef = hit.optString("ref", "")
+                            return JSONObject().put(
+                                "error",
+                                "That point hits a file input (${hit.optString("desc", "")}). Use browser_upload_file${if (hitRef.isNotBlank()) " with ref=\"$hitRef\"" else ""} instead."
+                            )
+                        }
                         targetDesc = hit.optString("desc", "(${pt.first.toInt()}, ${pt.second.toInt()})")
                     }
                 }
@@ -1348,7 +1663,6 @@ object BrowserMcp {
                 val label = extractSummary(args, "Clicking ${targetDesc.take(30)}")
                 showPointerFraction(tab, targetX, targetY, vpW, vpH, label)
                 BrowserAgentIndicatorState.press(tab.id, true)
-                delay(120L)
 
                 val clickCount = when (action) {
                     "double_click" -> 2
@@ -1356,14 +1670,21 @@ object BrowserMcp {
                     else -> 1
                 }
                 val isRight = action == "right_click"
+                val modifiersMask = parseModifiersMask(args.optString("modifiers", ""))
                 val fx = (targetX / vpW).coerceIn(0.01, 0.99)
                 val fy = (targetY / vpH).coerceIn(0.01, 0.99)
 
                 var clickedViaCdp = false
-                val cdp = getOrConnectCdp(tab.url)
+                val cdp = BrowserCdp.session(tab)
                 if (cdp != null) {
                     runCatching {
-                        repeat(clickCount) { cdp.dispatchMouseClick(targetX, targetY) }
+                        cdp.dispatchHumanMouseClick(
+                            x = targetX,
+                            y = targetY,
+                            button = if (isRight) "right" else "left",
+                            clickCount = clickCount,
+                            modifiers = modifiersMask
+                        )
                         clickedViaCdp = true
                     }
                 }
@@ -1371,9 +1692,9 @@ object BrowserMcp {
                     if (isRight) {
                         callPageAgentJson(context, tab.webView, "pointerEvent($targetX, $targetY, 'contextmenu')")
                     } else {
-                        // Use real trusted Android MotionEvent tap + DOM pointerEvent fallback
-                        repeat(clickCount) {
+                        repeat(clickCount) { c ->
                             dispatchTouchTap(tab.webView, fx, fy)
+                            if (c < clickCount - 1) delay(60L)
                         }
                         if (clickCount == 2) {
                             callPageAgentJson(context, tab.webView, "pointerEvent($targetX, $targetY, 'dblclick')")
@@ -1382,31 +1703,60 @@ object BrowserMcp {
                 }
 
                 BrowserAgentIndicatorState.click(tab.id)
-                delay(280L)
-                val navigated = tab.url != beforeUrl
-                JSONObject()
+                delay(140L)
+                val afterUrl = tab.webView?.url?.takeIf { it.isNotBlank() } ?: tab.url
+                val afterTitle = tab.webView?.title?.takeIf { it.isNotBlank() } ?: tab.title
+                tab.url = afterUrl
+                if (afterTitle.isNotBlank()) tab.title = afterTitle
+                val navigated = afterUrl != beforeUrl
+                val out = JSONObject()
                     .put("status", "clicked")
                     .put("action", action)
                     .put("tab_id", tab.id)
                     .put("hit", targetDesc)
                     .put("navigated", navigated)
-                    .put("url", tab.url)
-                    .put("title", tab.title)
+                    .put("url", afterUrl)
+                    .put("title", afterTitle)
+                if (coveredBy.isNotBlank()) {
+                    out.put("covered_by", coveredBy)
+                    if (coveredByRef.isNotBlank()) out.put("covered_by_ref", coveredByRef)
+                    out.put(
+                        "warning",
+                        "Target was partially or fully covered by $coveredBy${if (coveredByRef.isNotBlank()) " [$coveredByRef]" else ""}. If the intended action did not happen, dismiss or interact with ${coveredByRef.ifBlank { coveredBy }} first."
+                    )
+                }
+                attachFocusSnapshot(context, tab, out)
             }
 
             "hover" -> {
                 val ref = args.optString("ref", "").trim()
+                var vpW = 390.0
+                var vpH = 800.0
                 val pt = if (ref.isNotBlank()) {
                     val res = callPageAgentJson(context, tab.webView, "resolve(${JSONObject.quote(ref)}, true)")
-                    if (res.optBoolean("ok", false)) res.optDouble("x", vpW / 2.0) to res.optDouble("y", vpH / 2.0) else null
+                    if (res.optBoolean("ok", false)) {
+                        vpW = res.optDouble("vw", 390.0).takeIf { it > 0 } ?: 390.0
+                        vpH = res.optDouble("vh", 800.0).takeIf { it > 0 } ?: 800.0
+                        res.optDouble("x", vpW / 2.0) to res.optDouble("y", vpH / 2.0)
+                    } else null
                 } else {
+                    val vp = callPageAgentJson(context, tab.webView, "viewport()")
+                    vpW = vp.optDouble("w", 390.0).takeIf { it > 0 } ?: 390.0
+                    vpH = vp.optDouble("h", 800.0).takeIf { it > 0 } ?: 800.0
                     resolveCoordinates(tab.id, args, vpW, vpH)
                 } ?: return JSONObject().put("error", "hover requires ref or coordinate")
 
                 val label = extractSummary(args, "Hovering ${ref.ifBlank { "(${pt.first.toInt()}, ${pt.second.toInt()})" }}")
                 showPointerFraction(tab, pt.first, pt.second, vpW, vpH, label)
-                runCatching { getOrConnectCdp(tab.url)?.dispatchMouseMove(pt.first, pt.second) }
-                callPageAgentJson(context, tab.webView, "pointerEvent(${pt.first}, ${pt.second}, 'hover')")
+                val cdpHovered = runCatching {
+                    BrowserCdp.session(tab)?.let {
+                        it.dispatchHumanMouseMove(pt.first, pt.second)
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+                if (!cdpHovered) {
+                    callPageAgentJson(context, tab.webView, "pointerEvent(${pt.first}, ${pt.second}, 'hover')")
+                }
                 JSONObject().put("status", "hovered").put("tab_id", tab.id)
             }
 
@@ -1416,6 +1766,9 @@ object BrowserMcp {
                 if (startArr == null || endArr == null || startArr.length() < 2 || endArr.length() < 2) {
                     return JSONObject().put("error", "left_click_drag requires start_coordinate and coordinate")
                 }
+                val vp = callPageAgentJson(context, tab.webView, "viewport()")
+                val vpW = vp.optDouble("w", 390.0).takeIf { it > 0 } ?: 390.0
+                val vpH = vp.optDouble("h", 800.0).takeIf { it > 0 } ?: 800.0
                 val startPt = resolveCoordinates(tab.id, JSONObject().put("coordinate", startArr), vpW, vpH)
                 val endPt = resolveCoordinates(tab.id, JSONObject().put("coordinate", endArr), vpW, vpH)
                 if (startPt == null || endPt == null) {
@@ -1435,27 +1788,68 @@ object BrowserMcp {
                 val ref = args.optString("ref", "").trim()
                 val label = extractSummary(args, "Typing \"${text.replace("\n", " ").take(24)}\"")
                 BrowserAgentIndicatorState.activity(tab.id, label)
+
+                // If ref is passed to type, focus/click that ref first so human keystrokes go into it
                 if (ref.isNotBlank()) {
-                    val res = callPageAgentJson(context, tab.webView, "formInput(${JSONObject.quote(ref)}, ${JSONObject.quote(text.trimEnd('\n'))})")
-                    if (text.endsWith("\n")) {
-                        sendSingleKey(tab, "Enter")
+                    val resPt = callPageAgentJson(context, tab.webView, "resolve(${JSONObject.quote(ref)}, true)")
+                    if (resPt.optBoolean("ok", false)) {
+                        val rx = resPt.optDouble("x", 180.0)
+                        val ry = resPt.optDouble("y", 240.0)
+                        val rvw = resPt.optDouble("vw", 390.0).takeIf { it > 0 } ?: 390.0
+                        val rvh = resPt.optDouble("vh", 800.0).takeIf { it > 0 } ?: 800.0
+                        showPointerFraction(tab, rx, ry, rvw, rvh, label)
+                        val cdpClicked = runCatching {
+                            BrowserCdp.session(tab)?.let {
+                                it.dispatchHumanMouseClick(rx, ry)
+                                true
+                            } ?: false
+                        }.getOrDefault(false)
+                        if (!cdpClicked) {
+                            dispatchTouchTap(tab.webView, rx / rvw, ry / rvh)
+                        }
+                        delay(70L)
                     }
-                    return JSONObject()
-                        .put("status", if (res.optBoolean("ok", false)) "typed" else "error")
-                        .put("tab_id", tab.id)
-                        .put("text", text)
                 }
+
                 val lines = text.split("\n")
+                val cdp = BrowserCdp.session(tab)
                 for (idx in lines.indices) {
                     val segment = lines[idx]
                     if (segment.isNotEmpty()) {
-                        val cdpSent = runCatching {
-                            getOrConnectCdp(tab.url)?.let { it.dispatchInsertText(segment); true } ?: false
-                        }.getOrDefault(false)
+                        val cdpSent = if (cdp != null) {
+                            runCatching {
+                                cdp.dispatchHumanType(segment)
+                                true
+                            }.getOrDefault(false)
+                        } else false
                         if (!cdpSent) {
-                            val ins = callPageAgentJson(context, tab.webView, "insertText(${JSONObject.quote(segment)})")
-                            if (!ins.optBoolean("ok", false)) {
-                                return JSONObject().put("error", ins.optString("error", "No text field focused. Click a field first."))
+                            // Human-cadence fallback typing via small micro-chunks so autocomplete listeners fire
+                            if (segment.length <= 48) {
+                                var pos = 0
+                                val rng = ThreadLocalRandom.current()
+                                while (pos < segment.length) {
+                                    val step = min(rng.nextInt(1, 4), segment.length - pos)
+                                    val sub = segment.substring(pos, pos + step)
+                                    val ins = callPageAgentJson(context, tab.webView, "insertText(${JSONObject.quote(sub)})")
+                                    if (!ins.optBoolean("ok", false)) {
+                                        if (ref.isNotBlank()) {
+                                            callPageAgentJson(context, tab.webView, "formInput(${JSONObject.quote(ref)}, ${JSONObject.quote(segment)})")
+                                            break
+                                        }
+                                        return JSONObject().put("error", ins.optString("error", "No text field focused. Click a field first."))
+                                    }
+                                    pos += step
+                                    delay(rng.nextLong(16L, 34L))
+                                }
+                            } else {
+                                val ins = callPageAgentJson(context, tab.webView, "insertText(${JSONObject.quote(segment)})")
+                                if (!ins.optBoolean("ok", false)) {
+                                    if (ref.isNotBlank()) {
+                                        callPageAgentJson(context, tab.webView, "formInput(${JSONObject.quote(ref)}, ${JSONObject.quote(segment)})")
+                                    } else {
+                                        return JSONObject().put("error", ins.optString("error", "No text field focused. Click a field first."))
+                                    }
+                                }
                             }
                         }
                     }
@@ -1463,7 +1857,8 @@ object BrowserMcp {
                         sendSingleKey(tab, "Enter")
                     }
                 }
-                JSONObject().put("status", "typed").put("tab_id", tab.id).put("text", text)
+                val out = JSONObject().put("status", "typed").put("tab_id", tab.id).put("text", text)
+                attachFocusSnapshot(context, tab, out)
             }
 
             "key" -> {
@@ -1471,24 +1866,41 @@ object BrowserMcp {
                 val repeat = args.optInt("repeat", 1).coerceIn(1, 100)
                 val label = extractSummary(args, "Pressing $rawKeys")
                 BrowserAgentIndicatorState.activity(tab.id, label)
+                val beforeUrl = tab.webView?.url?.takeIf { it.isNotBlank() } ?: tab.url
                 val tokens = rawKeys.split(Regex("\\s+")).filter { it.isNotBlank() }
+                val rng = ThreadLocalRandom.current()
                 repeat(repeat) {
                     for (token in tokens) {
                         sendSingleKey(tab, token)
-                        delay(45L)
+                        delay(rng.nextLong(32L, 58L))
                     }
                 }
-                delay(180L)
-                JSONObject().put("status", "key_pressed").put("tab_id", tab.id).put("keys", rawKeys)
+                delay(110L)
+                val afterUrl = tab.webView?.url?.takeIf { it.isNotBlank() } ?: tab.url
+                tab.url = afterUrl
+                val out = JSONObject()
+                    .put("status", "key_pressed")
+                    .put("tab_id", tab.id)
+                    .put("keys", rawKeys)
+                    .put("navigated", afterUrl != beforeUrl)
+                    .put("url", afterUrl)
+                attachFocusSnapshot(context, tab, out)
             }
 
             "scroll" -> {
                 val direction = args.optString("scroll_direction", "down").lowercase()
                 val amount = args.optInt("scroll_amount", 3).coerceIn(1, 10)
+                val includeScreenshot = args.optBoolean("include_screenshot", true)
+                val vp = callPageAgentJson(context, tab.webView, "viewport()")
+                val vpW = vp.optDouble("w", 390.0).takeIf { it > 0 } ?: 390.0
+                val vpH = vp.optDouble("h", 800.0).takeIf { it > 0 } ?: 800.0
                 val pt = resolveCoordinates(tab.id, args, vpW, vpH) ?: (vpW / 2.0 to vpH / 2.0)
                 val label = extractSummary(args, "Scrolling $direction")
                 showPointerFraction(tab, pt.first, pt.second, vpW, vpH, label)
-                val pxStep = amount * 140.0
+
+                // Add subtle human variance (±6%) so scroll distances aren't robotic multiples of 420.0px
+                val jitterFactor = ThreadLocalRandom.current().nextDouble(0.94, 1.06)
+                val pxStep = amount * 140.0 * jitterFactor
                 val dx = when (direction) {
                     "left" -> -pxStep
                     "right" -> pxStep
@@ -1499,9 +1911,37 @@ object BrowserMcp {
                     "down" -> pxStep
                     else -> 0.0
                 }
-                callPageAgentJson(context, tab.webView, "scrollAt(${pt.first}, ${pt.second}, $dx, $dy)")
-                delay(280L)
-                captureTabScreenshot(context, manager, tab, scale = args.optDouble("scale", 1.0))
+
+                // Prefer smooth eased CDP wheel scroll or multi-step JS scroll so lazy-loaders & scroll observers fire
+                val cdp = BrowserCdp.session(tab)
+                val scrollInfo = if (cdp != null) {
+                    runCatching { cdp.dispatchSmoothWheelScroll(pt.first, pt.second, dx, dy) }
+                    callPageAgentJson(context, tab.webView, "scrollAt(${pt.first}, ${pt.second}, 0, 0)")
+                } else {
+                    // 3-step eased scroll so intersection/scroll listeners fire like a real swipe
+                    val weights = doubleArrayOf(0.30, 0.45, 0.25)
+                    var lastRes = JSONObject()
+                    for (w in weights) {
+                        lastRes = callPageAgentJson(context, tab.webView, "scrollAt(${pt.first}, ${pt.second}, ${dx * w}, ${dy * w})")
+                        delay(24L)
+                    }
+                    lastRes
+                }
+
+                delay(120L)
+                val resultObj = if (includeScreenshot) {
+                    captureTabScreenshot(context, manager, tab, scale = args.optDouble("scale", 1.0))
+                } else {
+                    JSONObject()
+                        .put("status", "scrolled")
+                        .put("tab_id", tab.id)
+                        .put("direction", direction)
+                }
+                resultObj.put("scroll_y", scrollInfo.optInt("scrollY", 0))
+                resultObj.put("max_scroll_y", scrollInfo.optInt("maxScrollY", 0))
+                resultObj.put("at_top", scrollInfo.optBoolean("atTop", false))
+                resultObj.put("at_bottom", scrollInfo.optBoolean("atBottom", false))
+                resultObj
             }
 
             "scroll_to" -> {
@@ -1513,12 +1953,17 @@ object BrowserMcp {
                     if (!res.optBoolean("ok", false)) {
                         return JSONObject().put("error", res.optString("error", "Could not scroll to $ref"))
                     }
-                    delay(180L)
-                    return JSONObject().put("status", "scrolled").put("tab_id", tab.id).put("ref", ref)
+                    delay(100L)
+                    return JSONObject()
+                        .put("status", "scrolled")
+                        .put("tab_id", tab.id)
+                        .put("ref", ref)
+                        .put("target", res.optString("desc", ref))
                 } else {
                     val x = args.optDouble("x", 0.0)
                     val y = args.optDouble("y", 500.0)
-                    evalJsRaw(tab.webView, "window.scrollTo({left:$x, top:$y, behavior:'instant'}); 'ok'")
+                    evalJsRaw(tab.webView, "window.scrollTo({left:$x, top:$y, behavior:'smooth'}); 'ok'")
+                    delay(120L)
                     return JSONObject().put("status", "scrolled").put("tab_id", tab.id)
                 }
             }
@@ -1527,11 +1972,37 @@ object BrowserMcp {
         }
     }
 
+    /**
+     * Dispatches a single key or key chord (e.g. `Enter`, `Tab`, `Shift+Tab`, `Escape`, `ArrowDown`, `Backspace`, `Ctrl+A`):
+     * 1. First tries per-tab verified CDP `Input.dispatchKeyEvent`.
+     * 2. Falls back to real Android `WebView.dispatchKeyEvent(KeyEvent)` + rich DOM semantic handling
+     *    so focus traversal (`Tab`), modal dismissal (`Escape`), and autocomplete selection (`ArrowDown`/`Enter`)
+     *    work reliably even when CDP is unavailable.
+     */
     private suspend fun sendSingleKey(tab: BrowserTab, keyToken: String) {
         val cdpSent = runCatching {
-            getOrConnectCdp(tab.url)?.let { it.dispatchKey(keyToken); true } ?: false
+            BrowserCdp.session(tab)?.let { it.dispatchKey(keyToken); true } ?: false
         }.getOrDefault(false)
         if (cdpSent) return
+
+        val chord = BrowserKeys.resolveChord(keyToken)
+        val def = chord.keyDef
+        val wv = tab.webView
+
+        // Dispatch real Android KeyEvent when keyCode is known
+        if (wv != null && def.androidCode != KeyEvent.KEYCODE_UNKNOWN) {
+            var metaState = 0
+            if ((chord.modifiers and BrowserKeys.MODIFIER_SHIFT) != 0) metaState = metaState or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON
+            if ((chord.modifiers and BrowserKeys.MODIFIER_CTRL) != 0) metaState = metaState or KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+            if ((chord.modifiers and BrowserKeys.MODIFIER_ALT) != 0) metaState = metaState or KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON
+            if ((chord.modifiers and BrowserKeys.MODIFIER_META) != 0) metaState = metaState or KeyEvent.META_META_ON or KeyEvent.META_META_LEFT_ON
+            val now = SystemClock.uptimeMillis()
+            runCatching {
+                wv.dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, def.androidCode, 0, metaState))
+                delay(20L)
+                wv.dispatchKeyEvent(KeyEvent(now, now + 20L, KeyEvent.ACTION_UP, def.androidCode, 0, metaState))
+            }
+        }
 
         val keyLower = keyToken.lowercase()
         val js = when {
@@ -1545,6 +2016,34 @@ object BrowserMcp {
                   el.dispatchEvent(new KeyboardEvent('keyup', opts));
                   if (el.form && typeof el.form.requestSubmit === 'function') { try { el.form.requestSubmit(); } catch(e){ el.form.submit(); } }
                   else if (el.form) { try { el.form.submit(); } catch(e){} }
+                })()
+            """.trimIndent()
+            keyLower == "tab" || keyLower == "shift+tab" -> {
+                val reverse = keyLower.startsWith("shift+")
+                """
+                (function(){
+                  var reverse = $reverse;
+                  var active = document.activeElement || document.body;
+                  var opts = { key: 'Tab', code: 'Tab', keyCode: 9, which: 9, shiftKey: reverse, bubbles: true, cancelable: true };
+                  active.dispatchEvent(new KeyboardEvent('keydown', opts));
+                  var focusables = Array.prototype.slice.call(document.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"]),[contenteditable=true]')).filter(function(e){ return e.offsetWidth > 0 || e.offsetHeight > 0; });
+                  if (focusables.length > 0) {
+                    var idx = focusables.indexOf(active);
+                    var nextIdx = reverse ? (idx <= 0 ? focusables.length - 1 : idx - 1) : (idx < 0 || idx >= focusables.length - 1 ? 0 : idx + 1);
+                    try { focusables[nextIdx].focus(); } catch(e){}
+                  }
+                  (document.activeElement || active).dispatchEvent(new KeyboardEvent('keyup', opts));
+                })()
+                """.trimIndent()
+            }
+            keyLower == "escape" || keyLower == "esc" -> """
+                (function(){
+                  var el = document.activeElement || document.body;
+                  var opts = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true };
+                  el.dispatchEvent(new KeyboardEvent('keydown', opts));
+                  el.dispatchEvent(new KeyboardEvent('keyup', opts));
+                  var dlg = document.querySelector('dialog[open]');
+                  if (dlg && typeof dlg.close === 'function') { try { dlg.close(); } catch(e){} }
                 })()
             """.trimIndent()
             keyLower == "backspace" -> """
@@ -1563,8 +2062,10 @@ object BrowserMcp {
             else -> """
                 (function(){
                   var el = document.activeElement || document.body;
-                  var k = ${JSONObject.quote(keyToken)};
-                  var opts = { key: k, code: k, bubbles: true, cancelable: true };
+                  var k = ${JSONObject.quote(def.key)};
+                  var c = ${JSONObject.quote(def.code)};
+                  var kc = ${def.keyCode};
+                  var opts = { key: k, code: c, keyCode: kc, which: kc, bubbles: true, cancelable: true };
                   el.dispatchEvent(new KeyboardEvent('keydown', opts));
                   el.dispatchEvent(new KeyboardEvent('keyup', opts));
                 })()

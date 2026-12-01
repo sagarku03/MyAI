@@ -33,6 +33,12 @@ object WebDebug {
 
     fun set(who: String, on: Boolean) = if (on) hold(who) else drop(who)
 
+    fun isHeld(who: String): Boolean = holders.contains(who)
+
+    fun sync() {
+        apply(holders.isNotEmpty())
+    }
+
     private fun apply(on: Boolean) {
         val want = on || BuildConfig.DEBUG
         val run = Runnable { runCatching { WebView.setWebContentsDebuggingEnabled(want) } }

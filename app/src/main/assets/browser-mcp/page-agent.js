@@ -10,7 +10,7 @@
  */
 (function () {
   'use strict';
-  var VERSION = 10;
+  var VERSION = 11;
   var prev = window.__antigemAgent;
   if (prev && prev.version === VERSION) return true;
   var store = prev && prev._store ? prev._store : { byRef: new Map(), byEl: new WeakMap(), next: 0 };
@@ -143,7 +143,7 @@
     return { left: r.left + o.x, top: r.top + o.y, width: r.width, height: r.height, right: r.right + o.x, bottom: r.bottom + o.y };
   }
 
-  /** Point to press: centre of the first non-empty client rect (wrapped links), clamped into the visible area. */
+  /** Point to press: inside the safe inner box of the first non-empty client rect with subtle human micro-jitter (never robotic exact 50.0% centre). */
   function pressPoint(el) {
     var rects = el.getClientRects(), o = frameOffset(el), r = null;
     for (var i = 0; i < rects.length; i++) if (rects[i].width > 0 && rects[i].height > 0) { r = rects[i]; break; }
@@ -152,7 +152,19 @@
     var left = Math.max(r.left + o.x, v.ox), right = Math.min(r.right + o.x, v.ox + v.w);
     var top = Math.max(r.top + o.y, v.oy), bottom = Math.min(r.bottom + o.y, v.oy + v.h);
     if (right <= left || bottom <= top) return { cx: r.left + o.x + r.width / 2, cy: r.top + o.y + r.height / 2, onScreen: false, hasBox: r.width > 0 || r.height > 0 };
-    return { cx: (left + right) / 2, cy: (top + bottom) / 2, onScreen: true, hasBox: true };
+    var boxW = right - left, boxH = bottom - top;
+    var cx = (left + right) / 2, cy = (top + bottom) / 2;
+    if (boxW >= 18 && boxH >= 14) {
+      var jx = (Math.random() - 0.5) * Math.min(boxW * 0.26, 14);
+      var jy = (Math.random() - 0.5) * Math.min(boxH * 0.26, 10);
+      var testX = cx + jx, testY = cy + jy;
+      var testHit = deepElementAt(testX, testY);
+      if (testHit && (contains(el, testHit) || contains(testHit, el))) {
+        cx = testX;
+        cy = testY;
+      }
+    }
+    return { cx: cx, cy: cy, onScreen: true, hasBox: true };
   }
 
   function onScreen(rect, v) {
@@ -722,7 +734,7 @@
 
   // ---------- acting on refs and points ----------
 
-  /** Scrolls the element into view when needed and returns where to press it. */
+  /** Scrolls the element into view when needed, clears sticky headers, and returns where to press it plus any overlay blocker ref. */
   function resolve(ref, scroll) {
     var el = elFor(ref);
     if (!el) return missing(ref);
@@ -736,13 +748,31 @@
     }
     var p = pressPoint(el);
     if (!p.hasBox) return { ok: false, code: 'not_visible', error: normRef(ref) + ' (' + describe(el) + ') has no size on the page right now (hidden or collapsed), so it cannot be pressed. Read the page again, or open whatever reveals it first.' };
-    var x = p.cx - v.ox, y = p.cy - v.oy;
     var hit = deepElementAt(p.cx, p.cy);
-    var covered = !!(p.onScreen && hit && !contains(el, hit) && !contains(hit, el) && !(el.localName === 'label' && el.control && contains(el.control, hit)));
+    var isCovered = function (h) {
+      return !!(p.onScreen && h && !contains(el, h) && !contains(h, el) && !(el.localName === 'label' && el.control && contains(el.control, h)));
+    };
+    var covered = isCovered(hit);
+    // If covered by a sticky header/footer and scrolling is allowed, try centering & nudging once
+    if (covered && scroll !== false) {
+      try {
+        el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+        if (p.cy - v.oy < 110) window.scrollBy(0, -80);
+        else if (v.h - (p.cy - v.oy) < 110) window.scrollBy(0, 80);
+      } catch (e) {}
+      v = vv();
+      p = pressPoint(el);
+      hit = deepElementAt(p.cx, p.cy);
+      covered = isCovered(hit);
+    }
+    var x = p.cx - v.ox, y = p.cy - v.oy;
+    var blockerEl = covered && hit ? meaningful(hit) : null;
     return {
       ok: true, x: x, y: y, cx: p.cx, cy: p.cy, vw: v.w, vh: v.h, onScreen: p.onScreen,
       desc: describe(el), ref: normRef(ref), fileInput: opensFilePicker(el), editable: isEditable(el),
-      coveredBy: covered ? describe(meaningful(hit)) : '', note: healNote(ref)
+      coveredBy: blockerEl ? describe(blockerEl) : '',
+      coveredByRef: blockerEl ? refFor(blockerEl) : '',
+      note: healNote(ref)
     };
   }
 
@@ -783,7 +813,7 @@
     return { ok: true, desc: describe(el), onScreen: onScreen(r, v), note: healNote(ref) };
   }
 
-  /** Fallback scrolling without DevTools: scroll the nearest scrollable box under the point, else the page. */
+  /** Fallback scrolling without DevTools: scroll the nearest scrollable box under the point, else the page, and report scroll progress. */
   function scrollAt(x, y, dx, dy) {
     var v = vv();
     var el = deepElementAt(x + v.ox, y + v.oy);
@@ -795,43 +825,84 @@
         if (canY || canX) {
           var bt = e.scrollTop, bl = e.scrollLeft;
           e.scrollBy({ left: dx, top: dy, behavior: 'instant' });
-          if (e.scrollTop !== bt || e.scrollLeft !== bl) return { ok: true, scrolled: describe(e) };
+          if (e.scrollTop !== bt || e.scrollLeft !== bl) {
+            var maxScroll = Math.max(1, e.scrollHeight - e.clientHeight);
+            return {
+              ok: true,
+              scrolled: describe(e),
+              movedX: Math.round(e.scrollLeft - bl),
+              movedY: Math.round(e.scrollTop - bt),
+              scrollY: Math.round(e.scrollTop),
+              maxScrollY: Math.round(maxScroll),
+              atTop: e.scrollTop <= 1,
+              atBottom: e.scrollTop >= maxScroll - 2
+            };
+          }
         }
       }
       e = e.parentElement || (e.getRootNode && e.getRootNode().host) || null;
     }
     var sx = scrollX, sy = scrollY;
     window.scrollBy({ left: dx, top: dy, behavior: 'instant' });
-    return { ok: true, scrolled: (scrollX !== sx || scrollY !== sy) ? 'the page' : '' };
+    var d = document.documentElement || document.body;
+    var maxPageY = Math.max(1, (d ? d.scrollHeight : innerHeight) - innerHeight);
+    return {
+      ok: true,
+      scrolled: (scrollX !== sx || scrollY !== sy) ? 'the page' : '',
+      movedX: Math.round(scrollX - sx),
+      movedY: Math.round(scrollY - sy),
+      scrollY: Math.round(scrollY),
+      maxScrollY: Math.round(maxPageY),
+      atTop: scrollY <= 1,
+      atBottom: scrollY >= maxPageY - 2
+    };
   }
 
-  /** Fallback hover/context menu without DevTools (untrusted events). */
+  /** Fallback hover/context menu/click without DevTools. */
   function pointerEvent(x, y, kind) {
     var v = vv(), cx = x + v.ox, cy = y + v.oy;
     var el = deepElementAt(cx, cy);
     if (!el) return { ok: false, error: 'Nothing at that point' };
     var init = { bubbles: true, cancelable: true, composed: true, clientX: cx, clientY: cy, view: window };
-    var types = kind === 'context' ? ['pointerdown', 'mousedown', 'contextmenu', 'pointerup', 'mouseup'] : ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove'];
+    var types = kind === 'context' || kind === 'contextmenu'
+      ? ['pointerdown', 'mousedown', 'contextmenu', 'pointerup', 'mouseup']
+      : kind === 'dblclick'
+        ? ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', ' dblclick'.trim()]
+        : ['pointerover', 'pointerenter', 'mouseover', 'mouseenter', 'pointermove', 'mousemove'];
     types.forEach(function (t) {
       var Ctor = t.indexOf('pointer') === 0 && window.PointerEvent ? PointerEvent : MouseEvent;
-      var opts = Object.assign({}, init, kind === 'context' ? { button: 2, buttons: t.indexOf('down') >= 0 ? 2 : 0 } : {});
+      var isCtx = kind === 'context' || kind === 'contextmenu';
+      var opts = Object.assign({}, init, isCtx ? { button: 2, buttons: t.indexOf('down') >= 0 ? 2 : 0 } : {});
       if (Ctor === PointerEvent) opts.pointerType = 'mouse';
       el.dispatchEvent(new Ctor(t, opts));
     });
     return { ok: true, desc: describe(meaningful(el)) };
   }
 
-  /** Fallback typing without DevTools: inserts text at the caret like a keyboard would. */
+  /** Fallback typing without DevTools: inserts text at the caret with realistic InputEvent lifecycle. */
   function insertText(text) {
     var a = deepActive();
     if (!isEditable(a)) return { ok: false, error: 'No text field is focused. Click the field first.' };
     var doc = a.ownerDocument;
+    try {
+      if (typeof InputEvent === 'function') {
+        a.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: String(text) }));
+      }
+    } catch (e) {}
     var done = false;
     try { done = doc.execCommand('insertText', false, text); } catch (e) { done = false; }
     if (!done && (a.localName === 'input' || a.localName === 'textarea')) {
       var start = a.selectionStart == null ? a.value.length : a.selectionStart, end = a.selectionEnd == null ? start : a.selectionEnd;
       setNativeValue(a, a.value.slice(0, start) + text + a.value.slice(end));
-      a.dispatchEvent(new Event('input', { bubbles: true }));
+      try {
+        if (typeof InputEvent === 'function') {
+          a.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: String(text) }));
+        } else {
+          a.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      } catch (e) {
+        a.dispatchEvent(new Event('input', { bubbles: true }));
+      }
     }
     return { ok: true, desc: describe(a) };
   }
@@ -845,8 +916,17 @@
     if (desc && desc.set) desc.set.call(el, value); else el.value = value;
   }
 
-  function fire(el, types) {
-    types.forEach(function (t) { el.dispatchEvent(new Event(t, { bubbles: true })); });
+  function fire(el, types, dataText) {
+    types.forEach(function (t) {
+      if (t === 'input' && typeof InputEvent === 'function') {
+        try {
+          el.dispatchEvent(new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: dataText || null }));
+          el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: dataText || null }));
+          return;
+        } catch (e) {}
+      }
+      el.dispatchEvent(new Event(t, { bubbles: true }));
+    });
   }
 
   function formInput(ref, value) {
@@ -995,19 +1075,43 @@
     return { ok: true, text: 'Title: ' + (document.title || '(no title)') + '\nURL: ' + location.href + '\nFrom: ' + source + (includeHidden ? ' (including hidden text)' : '') + '\n\n' + text + (notes.length ? '\n\n' + notes.join('\n') : '') };
   }
 
-  window.__antigemAgent = {
-    version: VERSION, _store: store,
+  var agentApi = {
+    version: VERSION, _store: store, elForRef: elFor,
     tree: tree, find: find, resolve: resolve, hitTest: hitTest, focusInfo: focusInfo, viewport: viewport,
     scrollIntoViewRef: scrollIntoViewRef, scrollAt: scrollAt, pointerEvent: pointerEvent, insertText: insertText,
     formInput: formInput, pageText: pageText
   };
+  try {
+    Object.defineProperty(window, '__antigemAgent', {
+      value: agentApi,
+      configurable: true,
+      writable: true,
+      enumerable: false
+    });
+  } catch (e) {
+    window.__antigemAgent = agentApi;
+  }
   return true;
 })();
 
 
 ;(function () {
+  function defineHiddenGlobal(name, val) {
+    try {
+      Object.defineProperty(window, name, {
+        value: val,
+        configurable: true,
+        writable: true,
+        enumerable: false
+      });
+    } catch (e) {
+      window[name] = val;
+    }
+  }
+
   if (!window.__agentraNet) {
     var netLog = [];
+    var xhrMeta = typeof WeakMap === 'function' ? new WeakMap() : null;
     var pushNet = function (entry) {
       netLog.push(entry);
       if (netLog.length > 500) netLog.shift();
@@ -1015,7 +1119,7 @@
     try {
       var origFetch = window.fetch;
       if (typeof origFetch === "function") {
-        window.fetch = function (input, init) {
+        var wrappedFetch = function (input, init) {
           var url = typeof input === "string" ? input : (input && input.url) || "";
           var method = (init && init.method) || (input && input.method) || "GET";
           var t0 = Date.now();
@@ -1027,26 +1131,40 @@
             throw err;
           });
         };
+        try {
+          wrappedFetch.toString = function () { return origFetch.toString(); };
+        } catch (e) {}
+        window.fetch = wrappedFetch;
       }
     } catch (e) {}
     try {
       var origOpen = XMLHttpRequest.prototype.open;
       var origSend = XMLHttpRequest.prototype.send;
-      XMLHttpRequest.prototype.open = function (method, url) {
-        this.__agMethod = method || "GET";
-        this.__agUrl = String(url || "");
+      var wrappedOpen = function (method, url) {
+        if (xhrMeta) xhrMeta.set(this, { m: method || "GET", u: String(url || "") });
         return origOpen.apply(this, arguments);
       };
-      XMLHttpRequest.prototype.send = function () {
+      var wrappedSend = function () {
         var self = this;
         var t0 = Date.now();
+        var meta = xhrMeta ? xhrMeta.get(this) : null;
         this.addEventListener("loadend", function () {
-          pushNet({ method: String(self.__agMethod || "GET").toUpperCase(), url: self.__agUrl || "", status: self.status || 0, type: "xhr", size: (self.responseText || "").length, ms: Date.now() - t0, failed: !self.status || self.status >= 400 });
+          var m = (meta && meta.m) || "GET";
+          var u = (meta && meta.u) || "";
+          var sz = 0;
+          try { if (!self.responseType || self.responseType === "text") sz = (self.responseText || "").length; } catch (e) {}
+          pushNet({ method: String(m).toUpperCase(), url: u, status: self.status || 0, type: "xhr", size: sz, ms: Date.now() - t0, failed: !self.status || self.status >= 400 });
         });
         return origSend.apply(this, arguments);
       };
+      try {
+        wrappedOpen.toString = function () { return origOpen.toString(); };
+        wrappedSend.toString = function () { return origSend.toString(); };
+      } catch (e) {}
+      XMLHttpRequest.prototype.open = wrappedOpen;
+      XMLHttpRequest.prototype.send = wrappedSend;
     } catch (e) {}
-    window.__agentraNet = {
+    defineHiddenGlobal('__agentraNet', {
       read: function (urlPattern, onlyFailed, limit, clear) {
         var combined = [];
         var seen = new Set();
@@ -1072,21 +1190,30 @@
         if (clear) netLog.length = 0;
         return out;
       }
-    };
+    });
   }
-  window.__agentraUpload = function (ref, selector, filesPayload) {
+  defineHiddenGlobal('__agentraUpload', function (ref, selector, filesPayload) {
     try {
       var target = null;
       if (ref && window.__antigemAgent) {
-        var r = window.__antigemAgent.resolve(ref, false);
-        if (r && r.ok) target = document.elementFromPoint(r.x, r.y);
+        if (typeof window.__antigemAgent.elForRef === "function") {
+          target = window.__antigemAgent.elForRef(ref);
+        }
+        if (!target) {
+          var r = window.__antigemAgent.resolve(ref, false);
+          if (r && r.ok) target = document.elementFromPoint(r.cx, r.cy);
+        }
       }
       if (!target && selector) target = document.querySelector(selector);
-      var input = (target && target.tagName === "INPUT" && target.type === "file") ? target : (target && target.querySelector ? target.querySelector("input[type=file]") : null);
+      var input = null;
+      if (target) {
+        if (target.localName === "input" && target.type === "file") input = target;
+        else if (target.localName === "label" && target.control && target.control.localName === "input" && target.control.type === "file") input = target.control;
+        else if (target.querySelector) input = target.querySelector("input[type=file]");
+      }
       if (!input) {
         var all = document.querySelectorAll("input[type=file]");
-        if (all.length === 1) input = all[0];
-        else if (all.length > 1) input = all[0];
+        if (all.length >= 1) input = all[0];
       }
       var dt = new DataTransfer();
       for (var i = 0; i < filesPayload.length; i++) {
@@ -1111,15 +1238,15 @@
     } catch (e) {
       return { ok: false, error: String(e && e.message || e) };
     }
-  };
-  // Backward-compatible shim
+  });
+  // Backward-compatible non-enumerable shim
   if (!window.__antigravityPageAgent && window.__antigemAgent) {
-    window.__antigravityPageAgent = {
+    defineHiddenGlobal('__antigravityPageAgent', {
       scanElements: function () { return window.__antigemAgent.tree({ filter: "interactive" }); },
       findElements: function (q) { return window.__antigemAgent.find(q); },
       getElementCenter: function (ref) { return window.__antigemAgent.resolve(ref, true); },
       fillInput: function (ref, v) { return window.__antigemAgent.formInput(ref, v).ok; },
       getPageText: function () { var r = window.__antigemAgent.pageText(50000, false); return r.ok ? r.text : ""; }
-    };
+    });
   }
 })();

@@ -15,14 +15,20 @@ import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ThreadLocalRandom
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 class CdpException(message: String) : Exception(message)
 
 /**
  * Direct Unix Domain Socket connection to Android WebView's DevTools socket
- * (`webview_devtools_remote_<pid>`). Enables trusted mouse, touch, keyboard, and screenshot capture.
+ * (`webview_devtools_remote_<pid>`). Enables trusted human-like mouse, touch,
+ * keyboard, async JS evaluation, and screenshot capture.
  */
 class CdpSession private constructor(
     private val socket: LocalSocket,
@@ -34,6 +40,13 @@ class CdpSession private constructor(
     private val ids = AtomicInteger()
     private val pending = ConcurrentHashMap<Int, CompletableDeferred<JSONObject>>()
     private val writeMutex = Mutex()
+
+    @Volatile
+    var lastCursorX: Double = 180.0
+        private set
+    @Volatile
+    var lastCursorY: Double = 320.0
+        private set
 
     @Volatile
     var closed = false
@@ -56,7 +69,7 @@ class CdpSession private constructor(
             try {
                 val socketName = "webview_devtools_remote_${Process.myPid()}"
                 socket.connect(LocalSocketAddress(socketName, LocalSocketAddress.Namespace.ABSTRACT))
-                socket.soTimeout = 5000
+                socket.soTimeout = 2500
                 val out = socket.outputStream
                 val req = "GET /json/list HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
                 out.write(req.toByteArray(Charsets.UTF_8))
@@ -302,30 +315,147 @@ class CdpSession private constructor(
         }
     }
 
-    suspend fun dispatchMouseClick(x: Double, y: Double) {
-        val pressParams = JSONObject()
-            .put("type", "mousePressed")
-            .put("x", x)
-            .put("y", y)
-            .put("button", "left")
-            .put("clickCount", 1)
-        send("Input.dispatchMouseEvent", pressParams)
+    /**
+     * Smoothly moves the virtual pointer along a slightly curved quadratic Bezier path
+     * from [lastCursorX]/[lastCursorY] to ([targetX], [targetY]) so sites see organic mouse approach
+     * events (`mouseMoved`) rather than instant 0ms cursor teleportation.
+     */
+    suspend fun dispatchHumanMouseMove(targetX: Double, targetY: Double) {
+        val startX = lastCursorX
+        val startY = lastCursorY
+        val dist = hypot(targetX - startX, targetY - startY)
+        if (dist > 14.0) {
+            val steps = min(6, max(2, (dist / 140.0).roundToInt()))
+            val rng = ThreadLocalRandom.current()
+            val midX = (startX + targetX) * 0.5 + rng.nextDouble(-16.0, 16.0)
+            val midY = (startY + targetY) * 0.5 + rng.nextDouble(-16.0, 16.0)
+            for (i in 1 until steps) {
+                val t = i.toDouble() / steps.toDouble()
+                // Ease-out curve
+                val u = 1.0 - (1.0 - t) * (1.0 - t)
+                val inv = 1.0 - u
+                val bx = inv * inv * startX + 2.0 * inv * u * midX + u * u * targetX
+                val by = inv * inv * startY + 2.0 * inv * u * midY + u * u * targetY
+                send(
+                    "Input.dispatchMouseEvent",
+                    JSONObject()
+                        .put("type", "mouseMoved")
+                        .put("x", bx)
+                        .put("y", by)
+                )
+                delay(rng.nextLong(7L, 16L))
+            }
+        }
+        send(
+            "Input.dispatchMouseEvent",
+            JSONObject()
+                .put("type", "mouseMoved")
+                .put("x", targetX)
+                .put("y", targetY)
+        )
+        lastCursorX = targetX
+        lastCursorY = targetY
+    }
 
-        val releaseParams = JSONObject()
-            .put("type", "mouseReleased")
-            .put("x", x)
-            .put("y", y)
-            .put("button", "left")
-            .put("clickCount", 1)
-        send("Input.dispatchMouseEvent", releaseParams)
+    /**
+     * Human-like mouse click:
+     * 1. Approaches the target with curved `mouseMoved` events
+     * 2. Holds button down for a natural human press duration (52–98ms)
+     * 3. Supports `left`/`right`, `clickCount` (1, 2, 3), and modifier bitmask
+     */
+    suspend fun dispatchHumanMouseClick(
+        x: Double,
+        y: Double,
+        button: String = "left",
+        clickCount: Int = 1,
+        modifiers: Int = 0
+    ) {
+        dispatchHumanMouseMove(x, y)
+        val rng = ThreadLocalRandom.current()
+        delay(rng.nextLong(12L, 28L))
+
+        val buttonsMask = if (button == "right") 2 else 1
+        for (c in 1..clickCount.coerceAtLeast(1)) {
+            val pressParams = JSONObject()
+                .put("type", "mousePressed")
+                .put("x", x)
+                .put("y", y)
+                .put("button", button)
+                .put("buttons", buttonsMask)
+                .put("clickCount", c)
+                .put("modifiers", modifiers)
+            send("Input.dispatchMouseEvent", pressParams)
+
+            delay(rng.nextLong(52L, 96L))
+
+            val releaseParams = JSONObject()
+                .put("type", "mouseReleased")
+                .put("x", x)
+                .put("y", y)
+                .put("button", button)
+                .put("buttons", 0)
+                .put("clickCount", c)
+                .put("modifiers", modifiers)
+            send("Input.dispatchMouseEvent", releaseParams)
+
+            if (c < clickCount) {
+                delay(rng.nextLong(55L, 95L))
+            }
+        }
+    }
+
+    suspend fun dispatchMouseClick(x: Double, y: Double) {
+        dispatchHumanMouseClick(x, y, button = "left", clickCount = 1, modifiers = 0)
     }
 
     suspend fun dispatchMouseMove(x: Double, y: Double) {
-        val moveParams = JSONObject()
-            .put("type", "mouseMoved")
-            .put("x", x)
-            .put("y", y)
-        send("Input.dispatchMouseEvent", moveParams)
+        dispatchHumanMouseMove(x, y)
+    }
+
+    /**
+     * Types text like a real person:
+     * - For normal interactive strings (<= 160 chars, e.g. search queries, usernames, form fields, chat inputs),
+     *   dispatches real per-character `keyDown` + `keyUp` events with natural human cadence (16–44ms jitter).
+     *   This triggers every React/Vue/YouTube/Google autocomplete listener and passes behavioral bot checks.
+     * - For large multi-paragraph blocks (> 160 chars), types an initial human keystroke burst and streams
+     *   natural chunks so typing completes quickly without freezing.
+     */
+    suspend fun dispatchHumanType(text: String) {
+        if (text.isEmpty()) return
+        val rng = ThreadLocalRandom.current()
+        if (text.length <= 160) {
+            for (i in text.indices) {
+                val ch = text[i]
+                if (ch.isHighSurrogate() || ch.isLowSurrogate() || ch.code > 127) {
+                    // Non-ASCII / emoji / Hindi / CJK: insert cleanly as single character
+                    dispatchInsertText(ch.toString())
+                } else {
+                    dispatchKey(ch.toString(), humanHold = true)
+                }
+                val pause = when (ch) {
+                    ' ', '.', ',', '?', '!', '-', '_' -> rng.nextLong(28L, 58L)
+                    else -> rng.nextLong(14L, 36L)
+                }
+                delay(pause)
+            }
+        } else {
+            // Type first 10 chars individually to wake up framework input/keydown listeners,
+            // then stream natural word chunks with brief human pauses.
+            val head = text.take(10)
+            for (ch in head) {
+                if (ch.code <= 127) dispatchKey(ch.toString(), humanHold = false)
+                else dispatchInsertText(ch.toString())
+                delay(rng.nextLong(10L, 22L))
+            }
+            var pos = 10
+            while (pos < text.length) {
+                val chunkLen = rng.nextInt(18, 42).coerceAtMost(text.length - pos)
+                val chunk = text.substring(pos, pos + chunkLen)
+                dispatchInsertText(chunk)
+                pos += chunkLen
+                delay(rng.nextLong(18L, 38L))
+            }
+        }
     }
 
     suspend fun dispatchInsertText(text: String) {
@@ -333,7 +463,7 @@ class CdpSession private constructor(
         send("Input.insertText", params)
     }
 
-    suspend fun dispatchKey(key: String) {
+    suspend fun dispatchKey(key: String, humanHold: Boolean = true) {
         val chord = BrowserKeys.resolveChord(key)
         val def = chord.keyDef
         val down = JSONObject()
@@ -349,6 +479,10 @@ class CdpSession private constructor(
         }
         send("Input.dispatchKeyEvent", down)
 
+        if (humanHold) {
+            delay(ThreadLocalRandom.current().nextLong(18L, 42L))
+        }
+
         val up = JSONObject()
             .put("type", "keyUp")
             .put("key", def.key)
@@ -357,6 +491,27 @@ class CdpSession private constructor(
             .put("nativeVirtualKeyCode", def.keyCode)
             .put("modifiers", chord.modifiers)
         send("Input.dispatchKeyEvent", up)
+    }
+
+    /**
+     * Dispatches a multi-step eased mouseWheel gesture at ([x], [y]) so pages with wheel/scroll
+     * listeners, sticky headers, and lazy-load observers respond naturally.
+     */
+    suspend fun dispatchSmoothWheelScroll(x: Double, y: Double, deltaX: Double, deltaY: Double) {
+        val steps = 4
+        val weights = doubleArrayOf(0.20, 0.35, 0.28, 0.17)
+        val rng = ThreadLocalRandom.current()
+        for (i in 0 until steps) {
+            val w = weights[i]
+            val params = JSONObject()
+                .put("type", "mouseWheel")
+                .put("x", x)
+                .put("y", y)
+                .put("deltaX", deltaX * w)
+                .put("deltaY", deltaY * w)
+            send("Input.dispatchMouseEvent", params)
+            delay(rng.nextLong(18L, 32L))
+        }
     }
 
     suspend fun captureScreenshotBase64(quality: Int = 80): String {
@@ -391,7 +546,7 @@ object BrowserCdp {
     suspend fun session(tab: com.jarvisai.assistant.browser.BrowserTab): CdpSession? {
         sessions[tab.id]?.let { if (!it.closed) return it else sessions.remove(tab.id, it) }
         if (com.jarvisai.assistant.browser.BrowserIdentity.isGoogleSignInUrl(tab.url)) return null
-        failedAt[tab.id]?.let { if (System.currentTimeMillis() - it < 15_000L) return null }
+        failedAt[tab.id]?.let { if (System.currentTimeMillis() - it < 10_000L) return null }
         return locks.getOrPut(tab.id) { Mutex() }.withLock {
             sessions[tab.id]?.takeIf { !it.closed }?.let { return@withLock it }
             val opened = runCatching { connectTab(tab) }
@@ -406,8 +561,9 @@ object BrowserCdp {
     private suspend fun connectTab(tab: com.jarvisai.assistant.browser.BrowserTab): CdpSession? {
         val manager = com.jarvisai.assistant.browser.BrowserSessionManager.instance
         withContext(Dispatchers.Main) { com.jarvisai.assistant.browser.WebDebug.hold("cdp") }
+        val markerExpr = "try{Object.defineProperty(window,'__antigemTabId',{value:${JSONObject.quote(tab.id)},configurable:true,writable:true,enumerable:false});}catch(e){window.__antigemTabId=${JSONObject.quote(tab.id)};}true"
         repeat(2) {
-            manager.evalJs(tab.id, "window.__antigemTabId=${JSONObject.quote(tab.id)};true").getOrElse { return null }
+            manager.evalJs(tab.id, markerExpr).getOrElse { return null }
             val currentUrl = withContext(Dispatchers.Main) { tab.webView?.url.orEmpty() }
             val claimed = sessions.values.filter { !it.closed }.map { it.targetId }.toSet()
             val found = withContext(Dispatchers.IO) {
@@ -421,7 +577,7 @@ object BrowserCdp {
                         session.send(
                             "Runtime.evaluate",
                             JSONObject().put("expression", "window.__antigemTabId").put("returnByValue", true),
-                            3000L
+                            2500L
                         ).optJSONObject("result")?.optString("value")
                     }.getOrNull()
                     if (marker == tab.id) return@withContext session
@@ -437,6 +593,7 @@ object BrowserCdp {
                 sessions[tab.id] = found
                 return found
             }
+            delay(80L)
         }
         return null
     }
@@ -444,6 +601,14 @@ object BrowserCdp {
     fun release(tabId: String) {
         sessions.remove(tabId)?.close()
         failedAt.remove(tabId)
+        if (sessions.isEmpty()) com.jarvisai.assistant.browser.WebDebug.drop("cdp")
+    }
+
+    fun releaseAll() {
+        val all = sessions.keys.toList()
+        all.forEach { sessions.remove(it)?.close() }
+        failedAt.clear()
+        com.jarvisai.assistant.browser.WebDebug.drop("cdp")
     }
 
     fun releaseThen(tabId: String, then: () -> Unit) {
@@ -453,6 +618,7 @@ object BrowserCdp {
         } else {
             thread(name = "cdp-release", isDaemon = true) {
                 runCatching { session.close() }
+                if (sessions.isEmpty()) com.jarvisai.assistant.browser.WebDebug.drop("cdp")
                 android.os.Handler(android.os.Looper.getMainLooper()).post(then)
             }
         }

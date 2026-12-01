@@ -1142,9 +1142,7 @@ class BrowserSessionManager private constructor() {
     private fun ensureWebDebuggingConfigured() {
         if (webDebuggingConfigured) return
         webDebuggingConfigured = true
-        mainHandler.post {
-            runCatching { WebView.setWebContentsDebuggingEnabled(true) }
-        }
+        WebDebug.sync()
     }
 
     fun updateAgentStatus(
@@ -2022,7 +2020,7 @@ class BrowserSessionManager private constructor() {
                     runCatching {
                         WebViewCompat.addDocumentStartJavaScript(
                             this,
-                            buildDocumentStartBackgroundScript(),
+                            BrowserIdentity.buildStealthDocumentStartScript(creationCtx) + "\n;" + buildDocumentStartBackgroundScript(),
                             setOf("*")
                         )
                     }
@@ -2190,6 +2188,7 @@ class BrowserSessionManager private constructor() {
                         }
                         currentTab.webView = null
                         currentTab.jsInterfacesAttached = false
+                        com.jarvisai.assistant.browser.mcp.BrowserCdp.release(tabId)
                         emitTabsState()
                     }
                     return true
@@ -2489,9 +2488,33 @@ class BrowserSessionManager private constructor() {
         val tab = getTab(tabId) ?: return
         withTimeoutOrNull(timeoutMs) {
             while (tab.webView == null) {
-                delay(40)
+                delay(35L)
             }
-            tab.pageLoadedDeferred.await()
+            val startMs = System.currentTimeMillis()
+            // Wait briefly for navigation commit, then return as soon as onPageFinished fires
+            // OR the DOM reaches 'interactive'/'complete' with rendered body content (don't wait 10s for slow ad trackers)
+            while (!tab.pageLoadedDeferred.isCompleted) {
+                val elapsed = System.currentTimeMillis() - startMs
+                if (elapsed >= 420L) {
+                    val ready = withContext(Dispatchers.Main) {
+                        val wv = tab.webView ?: return@withContext false
+                        val d = CompletableDeferred<Boolean>()
+                        runCatching {
+                            wv.evaluateJavascript(
+                                "(function(){var r=document.readyState;var b=document.body;return (r==='complete'||(r==='interactive'&&b&&b.children&&b.children.length>0));})()"
+                            ) { res ->
+                                d.complete(res == "true")
+                            }
+                        }.onFailure { d.complete(false) }
+                        withTimeoutOrNull(350L) { d.await() } == true
+                    }
+                    if (ready) {
+                        delay(80L)
+                        break
+                    }
+                }
+                delay(75L)
+            }
         }
     }
 
@@ -2643,6 +2666,7 @@ class BrowserSessionManager private constructor() {
             appContext?.let { BrowserMediaPlaybackService.stop(it) }
         }
         BrowserAutomationController.unlockAll(tabId)
+        com.jarvisai.assistant.browser.mcp.BrowserCdp.release(tabId)
         val removed = synchronized(tabsLock) {
             val t = tabs.remove(tabId)
             if (activeTabId == tabId) {
