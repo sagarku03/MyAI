@@ -1,11 +1,12 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.230",
-  "version_code": 40230,
-  "tag_name": "v4.0.230",
+  "version_name": "4.0.231",
+  "version_code": 40231,
+  "tag_name": "v4.0.231",
   "channel": "stable",
   "changelog": [
+    "Fix suspend call scope and void return types in AgyVoiceCascadePipelineTest",
     "Fix ToolCall mapping, AgyVoiceCall.State fields, and protojson MCP tool extraction",
     "Fix Antigravity voice cascade startup, gRPC/snapshot sync, and MCP browser_mcp/jarvis_mcp parity"
   ]
