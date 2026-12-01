@@ -5525,6 +5525,8 @@ class JarvisViewModel(
         val settings = userSettings.value
         // Allow in-app browser tools during voice call tasks even if a prior turn was manually stopped
         com.jarvisai.assistant.browser.mcp.BrowserMcp.resumeAutomationForNewTurn(appContext)
+        com.jarvisai.assistant.data.preferences.AuthPreferences.currentHubUrl =
+            com.jarvisai.assistant.voice.agy.AgyVoiceHubResolver.currentHubBaseUrl(appContext)
         val sid = sessionIdOverride
             ?: _currentSessionId.value
             ?: repository.createNewChatSession(
@@ -5541,6 +5543,7 @@ class JarvisViewModel(
             ?.takeIf { it.isNotBlank() }
             ?: repository.getOrCreateExternalConversationId(sid)
         runCatching { ensureFreshAntigravityAuth(allowCloudCodeAssist = false) }
+        runCatching { com.jarvisai.assistant.terminal.LocalServerManager.syncAuthPreferencesToAgyDirs(appContext) }
         val targetModel = settings.textModel.takeIf { it.isNotBlank() }
             ?: antigravityModels.value.firstOrNull { it.isRecommended }?.id?.let { "agy:$it" }
             ?: "gemini-3.8-flash-medium"
@@ -5606,15 +5609,36 @@ class JarvisViewModel(
         }
     }
 
+    private data class PreExistingVoiceTurn(
+        val displayText: String,
+        val userMsgId: Long,
+        val modelMsg: ChatMessageEntity?
+    )
+
     private fun watchVoiceCallCascade(sessionId: Long, cascadeId: String) {
         if (cascadeId.isBlank()) return
         voiceCallWatcherJob?.cancel()
         voiceCallWatcherJob = viewModelScope.launch(Dispatchers.IO) {
             val existingMsgs = repository.getMessagesForSessionOnce(sessionId)
-            val preExistingUserEntries = existingMsgs
-                .filter { it.role.equals("user", ignoreCase = true) }
-                .map { msg -> com.jarvisai.assistant.voice.agy.VoiceTurn.displayText(msg.content).trim() }
-                .toMutableList()
+            val preExistingTurns = mutableListOf<PreExistingVoiceTurn>()
+            run {
+                var idx = 0
+                while (idx < existingMsgs.size) {
+                    val m = existingMsgs[idx]
+                    if (m.role.equals("user", ignoreCase = true)) {
+                        val nextModel = existingMsgs.getOrNull(idx + 1)
+                            ?.takeIf { !it.role.equals("user", ignoreCase = true) }
+                        preExistingTurns.add(
+                            PreExistingVoiceTurn(
+                                displayText = com.jarvisai.assistant.voice.agy.VoiceTurn.displayText(m.content).trim(),
+                                userMsgId = m.id,
+                                modelMsg = nextModel
+                            )
+                        )
+                    }
+                    idx++
+                }
+            }
             val handledPreExistingKeys = mutableSetOf<String>()
             val insertedUserIds = mutableMapOf<String, Long>()
             val syncedReplyIds = mutableMapOf<String, Long>()
@@ -5649,37 +5673,49 @@ class JarvisViewModel(
                     snapshot.allTurns.forEach { turn ->
                         if (turn.stepKey in handledPreExistingKeys) return@forEach
 
-                        if (!insertedUserIds.containsKey(turn.stepKey)) {
-                            if (!baselineCaptured) {
-                                val userDisplay = com.jarvisai.assistant.voice.agy.VoiceTurn.displayText(turn.userRawText).trim()
-                                val preIdx = if (userDisplay.isNotBlank()) {
-                                    preExistingUserEntries.indexOfFirst { it == userDisplay }
-                                } else -1
-                                if (preIdx >= 0) {
-                                    preExistingUserEntries.removeAt(preIdx)
-                                    handledPreExistingKeys.add(turn.stepKey)
-                                    return@forEach
-                                }
-                            }
+                        val parsedVoice = com.jarvisai.assistant.voice.agy.VoiceTurn.parse(turn.userRawText, turn.userTags)
+                        val userDisplay = parsedVoice?.spoken?.trim()?.takeIf { it.isNotBlank() }
+                            ?: com.jarvisai.assistant.voice.agy.VoiceTurn.displayText(turn.userRawText).trim()
 
-                            val trimmedRaw = turn.userRawText.trimStart()
-                            val persistedUserContent = if (turn.isVoiceTurn &&
-                                !trimmedRaw.startsWith("<voice_instructions>") &&
-                                !trimmedRaw.startsWith("<talker_agent_context>")
-                            ) {
-                                "<voice_instructions></voice_instructions>\n${turn.userRawText}"
+                        if (!insertedUserIds.containsKey(turn.stepKey)) {
+                            val preIdx = if (!baselineCaptured && userDisplay.isNotBlank()) {
+                                preExistingTurns.indexOfFirst { it.displayText == userDisplay }
+                            } else -1
+                            if (preIdx >= 0) {
+                                val matched = preExistingTurns.removeAt(preIdx)
+                                insertedUserIds[turn.stepKey] = matched.userMsgId
+                                matched.modelMsg?.let { existingModel ->
+                                    syncedReplyIds[turn.stepKey] = existingModel.id
+                                    if (turn.completed) {
+                                        handledPreExistingKeys.add(turn.stepKey)
+                                        return@forEach
+                                    }
+                                }
                             } else {
-                                turn.userRawText
-                            }
-                            val uid = repository.insertMessage(
-                                ChatMessageEntity(
-                                    sessionId = sessionId,
-                                    role = "user",
-                                    content = persistedUserContent,
-                                    timestamp = System.currentTimeMillis()
+                                val trimmedRaw = turn.userRawText.trimStart()
+                                val persistedUserContent = if (turn.isVoiceTurn &&
+                                    !trimmedRaw.startsWith("<voice_instructions>") &&
+                                    !trimmedRaw.startsWith("<talker_agent_context>")
+                                ) {
+                                    val spokenLine = parsedVoice?.spoken?.trim().orEmpty()
+                                    if (spokenLine.isNotBlank()) {
+                                        "<voice_instructions><talker_agent_context>user: $spokenLine\n</talker_agent_context></voice_instructions>\n${turn.userRawText}"
+                                    } else {
+                                        "<voice_instructions></voice_instructions>\n${turn.userRawText}"
+                                    }
+                                } else {
+                                    turn.userRawText
+                                }
+                                val uid = repository.insertMessage(
+                                    ChatMessageEntity(
+                                        sessionId = sessionId,
+                                        role = "user",
+                                        content = persistedUserContent,
+                                        timestamp = System.currentTimeMillis()
+                                    )
                                 )
-                            )
-                            insertedUserIds[turn.stepKey] = uid
+                                insertedUserIds[turn.stepKey] = uid
+                            }
                         }
 
                         if (turn.completed && (turn.reply.isNotBlank() || turn.toolCalls.isNotEmpty() || turn.thought.isNotBlank())) {

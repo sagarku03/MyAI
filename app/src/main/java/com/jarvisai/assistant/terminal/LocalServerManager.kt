@@ -605,7 +605,10 @@ object LocalServerManager {
         context: Context? = cachedAppContext,
         maxWaitMs: Long = 10000L
     ): Boolean = withContext(Dispatchers.IO) {
-        if (isAgyHubReachable()) {
+        if (context != null && cachedAppContext == null) {
+            cachedAppContext = context.applicationContext
+        }
+        if (isAgyHubReachable(context)) {
             val bridgePort = context?.let { getBridgePort(it) } ?: JarvisHubConfig.ISOLATED_BRIDGE_PORT
             context?.let {
                 if (!isGoBridgeHealthy(bridgePort)) {
@@ -632,7 +635,7 @@ object LocalServerManager {
         }
         val ctx = context ?: cachedAppContext ?: return@withContext false
         hubLifecycleMutex.withLock {
-            if (isAgyHubReachable()) {
+            if (isAgyHubReachable(context)) {
                 val bridgePort = getBridgePort(ctx)
                 if (!isGoBridgeHealthy(bridgePort)) {
                     JarvisIdeBridgeServer.instance.start(ctx.applicationContext, bridgePort)
@@ -676,9 +679,9 @@ object LocalServerManager {
         }
     }
 
-    fun isAgyHubReachable(): Boolean {
+    fun isAgyHubReachable(context: Context? = cachedAppContext): Boolean {
         return try {
-            val hubPort = getHubPort(cachedAppContext)
+            val hubPort = getHubPort(context ?: cachedAppContext)
             val req = Request.Builder().url("http://127.0.0.1:$hubPort/").get().build()
             httpClient.newCall(req).execute().use { resp ->
                 resp.code in 200..499
@@ -865,6 +868,7 @@ object LocalServerManager {
 
             val mcpUrl = com.jarvisai.assistant.data.remote.JarvisHubConfig.getMcpUrl() // http://127.0.0.1:2236/mcp
             val browserMcpUrl = "http://127.0.0.1:${com.jarvisai.assistant.data.remote.JarvisHubConfig.ISOLATED_BROWSER_MCP_PORT}/browser"
+            val jarvisMcpUrl = "http://127.0.0.1:${com.jarvisai.assistant.data.remote.JarvisHubConfig.ISOLATED_MCP_PORT}/jarvis"
             val fsMcpUrl = "http://127.0.0.1:${com.jarvisai.assistant.data.remote.JarvisHubConfig.ISOLATED_MCP_PORT}/filesystem"
 
             // Load existing specs first so user/agent-created custom MCP servers are NEVER wiped out!
@@ -887,11 +891,17 @@ object LocalServerManager {
                 ?: mergedSpecs.remove("agentra-browser-mcp")?.disabled
                 ?: mergedSpecs["browser_mcp"]?.disabled
                 ?: false
+            val jarvisDisabled = mergedSpecs["jarvis_mcp"]?.disabled ?: false
 
             mergedSpecs["browser_mcp"] = buildHttpLocalSpec(
                 "browser_mcp",
                 browserMcpUrl,
                 browserDisabled
+            )
+            mergedSpecs["jarvis_mcp"] = buildHttpLocalSpec(
+                "jarvis_mcp",
+                jarvisMcpUrl,
+                jarvisDisabled
             )
             mergedSpecs["agentra-android-mcp"] = buildHttpLocalSpec(
                 "agentra-android-mcp",

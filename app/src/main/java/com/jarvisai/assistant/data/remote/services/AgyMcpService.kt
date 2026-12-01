@@ -22,7 +22,7 @@ class AgyMcpService {
 
     suspend fun getMcpServerStates(hubUrl: String = AuthPreferences.currentHubUrl): Result<List<McpServerState>> = withContext(Dispatchers.IO) {
         val req = GetMcpServerStatesRequest()
-        AgyLanguageService.GetMcpServerStates().executeSafely(req).map { res ->
+        agyLanguageServiceFor(hubUrl).GetMcpServerStates().executeSafely(req).map { res ->
             res.states.map { state ->
                 val spec = state.spec
                 val name = spec?.server_name?.takeIf { it.isNotBlank() } ?: "mcp_server"
@@ -64,7 +64,7 @@ class AgyMcpService {
 
     suspend fun refreshMcpServers(hubUrl: String = AuthPreferences.currentHubUrl): Result<Unit> = withContext(Dispatchers.IO) {
         val req = RefreshMcpServersRequest()
-        AgyLanguageService.RefreshMcpServers().executeSafely(req).map { }
+        agyLanguageServiceFor(hubUrl).RefreshMcpServers().executeSafely(req).map { }
     }
 
     suspend fun toggleMcpServer(serverName: String, enabled: Boolean, hubUrl: String = AuthPreferences.currentHubUrl): Result<Unit> = withContext(Dispatchers.IO) {
@@ -72,6 +72,6 @@ class AgyMcpService {
             server_name = serverName,
             enabled = enabled
         )
-        AgyLanguageService.ToggleMcpServer().executeSafely(req).map { }
+        agyLanguageServiceFor(hubUrl).ToggleMcpServer().executeSafely(req).map { }
     }
 }

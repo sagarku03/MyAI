@@ -123,7 +123,7 @@ class AgyChatService {
             }
         )
 
-        AgyLanguageService.StartCascade().executeSafely(req).map { cid }
+        agyLanguageServiceFor(hubUrl).StartCascade().executeSafely(req).map { cid }
     }
 
     /**

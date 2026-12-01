@@ -1144,7 +1144,7 @@ class TrajectoryEngine {
     /**
      * Extracts a domain ToolCall from a typed Step protobuf model without regex.
      */
-    private fun extractToolCallFromStep(step: Step, stepIndex: Int): ToolCall? {
+    internal fun extractToolCallFromStep(step: Step, stepIndex: Int): ToolCall? {
         val meta = step.metadata
         val tcMeta = meta?.tool_call
 
@@ -1537,7 +1537,7 @@ class TrajectoryEngine {
         )
     }
 
-    private fun extractUserText(userInput: CortexStepUserInput?): String {
+    internal fun extractUserText(userInput: CortexStepUserInput?): String {
         if (userInput == null) return ""
         // a prompt with Antigravity slash commands: the hub's own copy of it (user_response) runs the command and the
         // text together ("/grill-mewhat is this"), so it is shown from its items instead

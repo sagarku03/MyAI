@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -499,36 +500,46 @@ object McpServersManager {
         return parseToolsArray(toolsArr)
     }
 
+    fun refreshLocalAgyDaemonMcpBlocking(
+        context: Context,
+        hubServiceUrl: String = JarvisHubConfig.getLanguageServiceUrl(context)
+    ): Boolean {
+        val cleanBase = hubServiceUrl.trim().trimEnd('/')
+        val targetUrl = if (cleanBase.endsWith("/RefreshMcpServers")) cleanBase else "$cleanBase/RefreshMcpServers"
+        var shouldTryGrpc = false
+        val httpOk = runCatching {
+            val builder = Request.Builder()
+                .url(targetUrl)
+                .post("{}".toRequestBody("application/json".toMediaType()))
+            targetUrl.toHttpUrlOrNull()?.let { httpUrl ->
+                com.jarvisai.assistant.voice.agy.AgyVoiceHubResolver.attachHubAuthHeaders(builder, httpUrl, context)
+            }
+            com.jarvisai.assistant.agent.core.AgyOkHttpClient.client.newCall(builder.build()).execute().use { resp ->
+                if (resp.code == 404 || resp.code == 415 || resp.code == 501) {
+                    shouldTryGrpc = true
+                }
+                resp.isSuccessful
+            }
+        }.getOrElse {
+            shouldTryGrpc = true
+            false
+        }
+        if (httpOk) return true
+        if (!shouldTryGrpc) return false
+
+        return runCatching {
+            kotlinx.coroutines.runBlocking {
+                com.jarvisai.assistant.data.remote.services.AgyMcpService.instance
+                    .refreshMcpServers(cleanBase)
+                    .isSuccess
+            }
+        }.getOrDefault(false)
+    }
+
     fun notifyLocalAgyDaemonRefresh(context: Context? = lastContext) {
         val ctx = context ?: lastContext ?: return
-        val hubUrl = JarvisHubConfig.getLanguageServiceUrl(ctx)
-        val specs = loadConfigSpecs(ctx).values.filter { !it.disabled }
-        val mcpArr = JSONArray()
-        specs.forEach { s ->
-            mcpArr.put(
-                JSONObject().apply {
-                    put("serverName", s.serverName)
-                    put("server_name", s.serverName)
-                    if (s.serverUrl.isNotBlank()) {
-                        put("serverUrl", s.serverUrl)
-                        put("server_url", s.serverUrl)
-                    }
-                    if (s.command.isNotBlank()) {
-                        put("command", s.command)
-                        if (s.args.isNotEmpty()) put("args", JSONArray(s.args))
-                    }
-                }
-            )
-        }
-        val payload = JSONObject().put("mcpServers", mcpArr).toString()
         Thread {
-            runCatching {
-                val req = Request.Builder()
-                    .url("$hubUrl/RefreshMcpServers")
-                    .post(payload.toRequestBody("application/json".toMediaType()))
-                    .build()
-                rpcClient.newCall(req).execute().close()
-            }
+            runCatching { refreshLocalAgyDaemonMcpBlocking(ctx) }
         }.start()
     }
 

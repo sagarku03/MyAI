@@ -96,6 +96,7 @@ class AndroidLocalBridgeServer private constructor() {
         appContext = ctx
         com.jarvisai.assistant.data.remote.LocalServerAuth.key(ctx)
         AndroidDeviceMcpBridge.init(ctx)
+        JarvisMemoryMcpBridge.init(ctx)
         com.jarvisai.assistant.adb.DeviceAccess.init(ctx)
         NotesMcpBridge.init(ctx)
         ThemeMcpBridge.init(ctx)
@@ -843,7 +844,7 @@ class AndroidLocalBridgeServer private constructor() {
             toolName.startsWith("browser_") -> BrowserMcpBridge.callTool(toolName, args)
             toolName.startsWith("terminal_") -> TerminalMcpBridge.callTool(toolName, args, appContext)
             toolName.startsWith("android_") -> AndroidDeviceMcpBridge.callTool(toolName, args)
-            toolName.startsWith("jarvis_") -> JarvisMemoryMcpBridge.callTool(toolName, args)
+            toolName.startsWith("jarvis_") -> JarvisMemoryMcpBridge.callTool(toolName, args, appContext)
             toolName.startsWith("notes_") -> NotesMcpBridge.callTool(toolName, args)
             toolName.startsWith("theme_") -> ThemeMcpBridge.callTool(toolName, args)
             toolName.startsWith("language_") -> {

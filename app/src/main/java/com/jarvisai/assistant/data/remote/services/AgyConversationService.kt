@@ -260,7 +260,7 @@ class AgyConversationService {
             cascade_id = cascadeId,
             trajectory_verbosity = ClientTrajectoryVerbosity.CLIENTTRAJECTORYVERBOSITY_CLIENT_TRAJECTORY_VERBOSITY_UNSPECIFIED
         )
-        AgyLanguageService.GetCascadeTrajectorySteps().executeSafely(req).map { res ->
+        agyLanguageServiceFor(hubUrl).GetCascadeTrajectorySteps().executeSafely(req).map { res ->
             res.steps
         }
     }

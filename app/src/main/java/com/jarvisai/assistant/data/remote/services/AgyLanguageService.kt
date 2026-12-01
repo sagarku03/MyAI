@@ -19,41 +19,48 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 private object AgyLanguageServiceCache {
-    @Volatile
-    private var cached: Pair<String, LanguageServerServiceClient>? = null
+    private val clientsByUrl = ConcurrentHashMap<String, LanguageServerServiceClient>()
 
-    fun current(): LanguageServerServiceClient {
-        val hubUrl = AuthPreferences.currentHubUrl.ifBlank { AuthPreferences.DEFAULT_HUB_URL }
-        val normalizedUrl = if (!hubUrl.startsWith("http://") && !hubUrl.startsWith("https://")) {
+    fun normalizeUrl(rawHubUrl: String): String {
+        val hubUrl = rawHubUrl.ifBlank { AuthPreferences.currentHubUrl.ifBlank { AuthPreferences.DEFAULT_HUB_URL } }.trim()
+        val withScheme = if (!hubUrl.startsWith("http://") && !hubUrl.startsWith("https://")) {
             "http://$hubUrl"
         } else {
             hubUrl
         }.trimEnd('/')
-
-        val existing = cached
-        if (existing != null && existing.first == normalizedUrl) {
-            return existing.second
-        }
-
-        val created = GrpcLanguageServerServiceClient(
-            GrpcClient.Builder()
-                .client(AgyOkHttpClient.client)
-                .baseUrl(normalizedUrl)
-                .build()
-        )
-        cached = normalizedUrl to created
-        return created
+        return withScheme.removeSuffix("/exa.language_server_pb.LanguageServerService")
     }
+
+    fun forHubUrl(rawHubUrl: String = AuthPreferences.currentHubUrl): LanguageServerServiceClient {
+        val normalizedUrl = normalizeUrl(rawHubUrl)
+        return clientsByUrl.getOrPut(normalizedUrl) {
+            GrpcLanguageServerServiceClient(
+                GrpcClient.Builder()
+                    .client(AgyOkHttpClient.grpcClientForUrl(normalizedUrl))
+                    .baseUrl(normalizedUrl)
+                    .build()
+            )
+        }
+    }
+
+    fun current(): LanguageServerServiceClient = forHubUrl(AuthPreferences.currentHubUrl)
 }
 
 /**
  * Single shared typed entrypoint for Antigravity LanguageServerService gRPC APIs.
- * Connects to the active Hub URL using the shared OkHttpClient connection pool.
+ * Connects to the active Hub URL using the shared OkHttpClient HTTP/2 connection pool.
  */
 val AgyLanguageService: LanguageServerServiceClient
     get() = AgyLanguageServiceCache.current()
+
+/**
+ * Returns a typed [LanguageServerServiceClient] bound explicitly to [hubUrl].
+ */
+fun agyLanguageServiceFor(hubUrl: String = AuthPreferences.currentHubUrl): LanguageServerServiceClient =
+    AgyLanguageServiceCache.forHubUrl(hubUrl)
 
 /**
  * Domain error model for AGY Language Server gRPC calls.

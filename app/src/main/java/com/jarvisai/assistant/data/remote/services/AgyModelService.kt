@@ -186,7 +186,7 @@ class AgyModelService {
     ): Result<List<AiModel>> = withContext(Dispatchers.IO) {
         try {
             val req = GetAvailableModelsRequest(force_refresh = forceRefresh)
-            val res = AgyLanguageService.GetAvailableModels().executeSafely(req)
+            val res = agyLanguageServiceFor(hubUrl).GetAvailableModels().executeSafely(req)
             if (!res.isSuccess) {
                 return@withContext Result.failure(res.exceptionOrNull() ?: Exception("Failed to fetch models"))
             }

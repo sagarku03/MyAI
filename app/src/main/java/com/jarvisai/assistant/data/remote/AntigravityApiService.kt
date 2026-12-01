@@ -506,6 +506,7 @@ class AntigravityApiService(
                     when (spec.serverName) {
                         "agentra-android-mcp", "jarvis-android-mcp" -> JarvisHubConfig.getMcpUrl()
                         "browser_mcp", "agentra-browser-mcp", "jarvis-browser-mcp" -> "http://127.0.0.1:${JarvisHubConfig.ISOLATED_BROWSER_MCP_PORT}/browser"
+                        "jarvis_mcp" -> "http://127.0.0.1:${JarvisHubConfig.ISOLATED_MCP_PORT}/jarvis"
                         "filesystem" -> "http://127.0.0.1:${JarvisHubConfig.ISOLATED_MCP_PORT}/filesystem"
                         else -> ""
                     }
@@ -537,6 +538,13 @@ class AntigravityApiService(
             )
             put(
                 JSONObject()
+                    .put("serverName", "jarvis_mcp")
+                    .put("server_name", "jarvis_mcp")
+                    .put("serverUrl", "http://127.0.0.1:${JarvisHubConfig.ISOLATED_MCP_PORT}/jarvis")
+                    .put("server_url", "http://127.0.0.1:${JarvisHubConfig.ISOLATED_MCP_PORT}/jarvis")
+            )
+            put(
+                JSONObject()
                     .put("serverName", "agentra-android-mcp")
                     .put("server_name", "agentra-android-mcp")
                     .put("serverUrl", JarvisHubConfig.getMcpUrl())
@@ -552,6 +560,187 @@ class AntigravityApiService(
         }
     }
 
+    private data class StartCascadeJsonOutcome(
+        val cascadeId: String? = null,
+        val shouldTryGrpc: Boolean = false,
+        val failureReason: String? = null
+    )
+
+    private fun buildStartCascadePayloads(
+        targetCascadeId: String,
+        workspaceUri: String,
+        hubMetadataJson: JSONObject,
+        currentSpec: CatalogModelCandidate
+    ): List<JSONObject> {
+        val urisArr = if (workspaceUri.isNotBlank()) JSONArray().put(workspaceUri) else null
+        return listOfNotNull(
+            // 1. Full typed StartCascadeRequest schema (valid protojson fields only: workspaceUris / overrideWorkspaceUris)
+            JSONObject().apply {
+                if (targetCascadeId.isNotBlank()) put("cascadeId", targetCascadeId)
+                put("source", 1) // CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT
+                if (urisArr != null) {
+                    put("workspaceUris", urisArr)
+                    put("overrideWorkspaceUris", JSONArray().put(workspaceUri))
+                }
+                if (hubMetadataJson.length() > 0) put("metadata", hubMetadataJson)
+                currentSpec.enumTag?.takeIf { it > 0 }?.let { put("requestedModel", it) }
+                    ?: currentSpec.protoName?.takeIf { it.isNotBlank() }?.let { put("requestedModel", it) }
+            },
+            // 2. Slim StartCascadeRequest (no requestedModel / metadata)
+            JSONObject().apply {
+                if (targetCascadeId.isNotBlank()) put("cascadeId", targetCascadeId)
+                put("source", 1)
+                if (urisArr != null) {
+                    put("workspaceUris", JSONArray().put(workspaceUri))
+                    put("overrideWorkspaceUris", JSONArray().put(workspaceUri))
+                }
+            },
+            // 3. Hub-assigned cascadeId fallback if hub rejects client-generated UUID
+            if (targetCascadeId.isNotBlank()) {
+                JSONObject().apply {
+                    put("source", 1)
+                    if (urisArr != null) {
+                        put("workspaceUris", JSONArray().put(workspaceUri))
+                        put("overrideWorkspaceUris", JSONArray().put(workspaceUri))
+                    }
+                }
+            } else null
+        )
+    }
+
+    private fun postStartCascadeJson(
+        targetCascadeId: String,
+        sessionId: String,
+        resolvedHubUrl: String,
+        workspaceUri: String,
+        hubMetadataJson: JSONObject,
+        currentSpec: CatalogModelCandidate,
+        context: Context? = null
+    ): StartCascadeJsonOutcome {
+        val startPayloads = buildStartCascadePayloads(
+            targetCascadeId = targetCascadeId,
+            workspaceUri = workspaceUri,
+            hubMetadataJson = hubMetadataJson,
+            currentSpec = currentSpec
+        )
+        val preferredStartIdx = (preferredStartPayloadByHub[resolvedHubUrl] ?: 0).coerceIn(0, startPayloads.lastIndex)
+        val orderedPayloadIndices = (preferredStartIdx..startPayloads.lastIndex).toList() + (0 until preferredStartIdx).toList()
+
+        var shouldTryGrpc = false
+        var lastFailure: String? = null
+
+        for (idx in orderedPayloadIndices) {
+            val startPayload = startPayloads[idx]
+            val targetUrl = "$resolvedHubUrl/StartCascade"
+            val builder = Request.Builder()
+                .url(targetUrl)
+                .post(startPayload.toString().toRequestBody("application/json".toMediaType()))
+            targetUrl.toHttpUrlOrNull()?.let { httpUrl ->
+                com.jarvisai.assistant.voice.agy.AgyVoiceHubResolver.attachHubAuthHeaders(builder, httpUrl, context)
+            }
+
+            try {
+                AgyOkHttpClient.client.newCall(builder.build()).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    val alreadyExists = resp.code == 409 || body.contains("already exists", ignoreCase = true)
+                    when {
+                        resp.isSuccessful -> {
+                            preferredStartPayloadByHub[resolvedHubUrl] = idx
+                            val serverCid = runCatching {
+                                val j = JSONObject(body)
+                                j.optString("cascadeId", "").ifBlank { j.optString("cascade_id", "") }
+                            }.getOrDefault("")
+                            val effectiveCid = serverCid.ifBlank { targetCascadeId }
+                            if (effectiveCid.isNotBlank()) {
+                                sessionCascadeIds[sessionId] = effectiveCid
+                                startedCascades.add(effectiveCid)
+                            }
+                            if (targetCascadeId.isNotBlank()) startedCascades.add(targetCascadeId)
+                            return StartCascadeJsonOutcome(cascadeId = effectiveCid)
+                        }
+                        alreadyExists -> {
+                            if (targetCascadeId.isNotBlank()) {
+                                sessionCascadeIds[sessionId] = targetCascadeId
+                                startedCascades.add(targetCascadeId)
+                            }
+                            return StartCascadeJsonOutcome(cascadeId = targetCascadeId)
+                        }
+                        resp.code == 400 -> {
+                            lastFailure = "HTTP 400: ${body.take(240)}"
+                            Log.w(TAG, "StartCascade HTTP 400 with schema=$idx, trying next valid schema: $body")
+                        }
+                        resp.code == 404 || resp.code == 415 || resp.code == 501 -> {
+                            shouldTryGrpc = true
+                            lastFailure = "HTTP ${resp.code}: ${body.take(240)}"
+                            Log.w(TAG, "StartCascade HTTP ${resp.code}, will try gRPC fallback: $body")
+                        }
+                        else -> {
+                            lastFailure = "HTTP ${resp.code}: ${body.take(240)}"
+                            Log.w(TAG, "StartCascade failed (${resp.code}): $body")
+                            return StartCascadeJsonOutcome(failureReason = lastFailure)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                shouldTryGrpc = true
+                lastFailure = "${e.javaClass.simpleName}: ${e.message}"
+                Log.w(TAG, "StartCascade HTTP exception on schema=$idx: ${e.message}")
+            }
+        }
+        return StartCascadeJsonOutcome(shouldTryGrpc = shouldTryGrpc, failureReason = lastFailure)
+    }
+
+    private suspend fun startLocalCascadeVerified(
+        targetCascadeId: String,
+        sessionId: String,
+        resolvedHubUrl: String,
+        workspaceUri: String,
+        hubMetadataJson: JSONObject,
+        currentSpec: CatalogModelCandidate,
+        context: Context? = null
+    ): Result<String> {
+        if (targetCascadeId.isNotBlank() && startedCascades.contains(targetCascadeId)) {
+            return Result.success(targetCascadeId)
+        }
+
+        val httpOutcome = postStartCascadeJson(
+            targetCascadeId = targetCascadeId,
+            sessionId = sessionId,
+            resolvedHubUrl = resolvedHubUrl,
+            workspaceUri = workspaceUri,
+            hubMetadataJson = hubMetadataJson,
+            currentSpec = currentSpec,
+            context = context
+        )
+        httpOutcome.cascadeId?.takeIf { it.isNotBlank() }?.let { return Result.success(it) }
+
+        if (httpOutcome.shouldTryGrpc) {
+            val cid = targetCascadeId.ifBlank { UUID.randomUUID().toString() }
+            val modelArg = currentSpec.protoName
+                ?: currentSpec.enumTag?.takeIf { it > 0 }?.let { tag ->
+                    runCatching { exa.language_server_pb.Model.fromValue(tag)?.name }.getOrNull()
+                }
+                ?: ""
+            val grpcRes = com.jarvisai.assistant.data.remote.services.AgyChatService.instance.startCascade(
+                cascadeId = cid,
+                modelEnum = modelArg,
+                workspaceUri = workspaceUri,
+                hubUrl = resolvedHubUrl
+            )
+            if (grpcRes.isSuccess || grpcRes.exceptionOrNull()?.message?.contains("already exists", ignoreCase = true) == true) {
+                sessionCascadeIds[sessionId] = cid
+                startedCascades.add(cid)
+                return Result.success(cid)
+            }
+            val errMsg = grpcRes.exceptionOrNull()?.message ?: httpOutcome.failureReason ?: "StartCascade failed"
+            return Result.failure(IllegalStateException("StartCascade failed on $resolvedHubUrl: $errMsg"))
+        }
+
+        return Result.failure(
+            IllegalStateException(httpOutcome.failureReason ?: "StartCascade failed on $resolvedHubUrl")
+        )
+    }
+
     private fun ensureLocalCascadeStarted(
         targetCascadeId: String,
         sessionId: String,
@@ -562,65 +751,15 @@ class AntigravityApiService(
         mcpServersArr: JSONArray
     ): String {
         if (startedCascades.contains(targetCascadeId)) return targetCascadeId
-
-        val startPayloads = listOf(
-            JSONObject().apply {
-                put("cascadeId", targetCascadeId)
-                put("source", 1) // CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT
-                put("workspaceUri", workspaceUri)
-                put("workspaceUris", JSONArray().put(workspaceUri))
-                put("metadata", hubMetadataJson)
-                currentSpec.enumTag?.let { put("requestedModel", it) }
-                put("config", JSONObject().put("mcpServers", mcpServersArr))
-            },
-            JSONObject().apply {
-                put("workspaceUri", workspaceUri)
-                put("config", JSONObject().put("mcpServers", mcpServersArr))
-            },
-            JSONObject().apply {
-                put("workspaceUri", workspaceUri)
-            }
+        val httpOutcome = postStartCascadeJson(
+            targetCascadeId = targetCascadeId,
+            sessionId = sessionId,
+            resolvedHubUrl = resolvedHubUrl,
+            workspaceUri = workspaceUri,
+            hubMetadataJson = hubMetadataJson,
+            currentSpec = currentSpec
         )
-
-        val preferredStartIdx = (preferredStartPayloadByHub[resolvedHubUrl] ?: 0).coerceIn(0, startPayloads.lastIndex)
-        val orderedPayloadIndices = (preferredStartIdx..startPayloads.lastIndex).toList() + (0 until preferredStartIdx).toList()
-        for (idx in orderedPayloadIndices) {
-            val startPayload = startPayloads[idx]
-            val startReq = Request.Builder()
-                .url("$resolvedHubUrl/StartCascade")
-                .post(startPayload.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-
-            AgyOkHttpClient.client.newCall(startReq).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                when {
-                    resp.isSuccessful -> {
-                        preferredStartPayloadByHub[resolvedHubUrl] = idx
-                        val serverCid = runCatching {
-                            val j = JSONObject(body)
-                            j.optString("cascadeId", "").ifBlank { j.optString("cascade_id", "") }
-                        }.getOrDefault("")
-                        val effectiveCid = serverCid.ifBlank { targetCascadeId }
-                        sessionCascadeIds[sessionId] = effectiveCid
-                        startedCascades.add(effectiveCid)
-                        startedCascades.add(targetCascadeId)
-                        return effectiveCid
-                    }
-                    resp.code == 409 -> {
-                        startedCascades.add(targetCascadeId)
-                        return targetCascadeId
-                    }
-                    resp.code == 400 -> {
-                        Log.w(TAG, "StartCascade HTTP 400 with schema=$idx, trying fallback schema: $body")
-                    }
-                    else -> {
-                        Log.w(TAG, "StartCascade non-200: ${resp.code} -> $body")
-                        return targetCascadeId
-                    }
-                }
-            }
-        }
-        return targetCascadeId
+        return httpOutcome.cascadeId ?: targetCascadeId
     }
 
     private fun slashCommandInfoToJson(info: exa.language_server_pb.SlashCommandInfo): JSONObject = JSONObject().apply {
@@ -5931,28 +6070,51 @@ class AntigravityApiService(
         else "$raw/exa.language_server_pb.LanguageServerService"
     }
 
+    private fun parseModelEnumNumber(protoOrTag: String?): Int? {
+        val raw = protoOrTag?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        raw.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
+        runCatching { exa.language_server_pb.Model.valueOf(raw).value }
+            .getOrNull()
+            ?.takeIf { it > 0 }
+            ?.let { return it }
+        val placeholderMatch = Regex("""MODEL_PLACEHOLDER_M(\d+)""").matchEntire(raw)
+        if (placeholderMatch != null) {
+            return placeholderMatch.groupValues[1].toIntOrNull()?.let { 1000 + it }
+        }
+        return null
+    }
+
     private fun extractEnumNumberFromCandidate(candidate: CatalogModelCandidate?): Int? {
         if (candidate == null) return null
         candidate.enumTag?.takeIf { it > 0 }?.let { return it }
-        candidate.protoName?.takeIf { it.isNotBlank() }?.let { proto ->
-            runCatching { exa.language_server_pb.Model.valueOf(proto).value }
-                .getOrNull()
-                ?.takeIf { it > 0 }
-                ?.let { return it }
-        }
+        parseModelEnumNumber(candidate.protoName)?.let { return it }
         candidate.rawModelOrAliasJson?.takeIf { it.isNotBlank() }?.let { raw ->
             runCatching {
                 val obj = JSONObject(raw)
                 val v = obj.opt("model")
                 when (v) {
                     is Number -> v.toInt().takeIf { it > 0 }
-                    is String -> v.toIntOrNull()?.takeIf { it > 0 }
-                        ?: runCatching { exa.language_server_pb.Model.valueOf(v).value }.getOrNull()
+                    is String -> parseModelEnumNumber(v)
                     else -> null
                 }
             }.getOrNull()?.let { return it }
         }
         return null
+    }
+
+    private suspend fun findBestCatalogMatch(
+        resolvedHubUrl: String,
+        cleanModel: String,
+        thinkingBudget: Int,
+        useCache: Boolean
+    ): Pair<CatalogModelCandidate?, List<CatalogModelCandidate>> {
+        val catalog = runCatching {
+            inspectLocalHubCatalog(resolvedHubUrl, useCache = useCache).candidates
+        }.getOrDefault(emptyList())
+        val runnable = catalog.filter { it.isRunnableOnLocalHub() }
+        val best = runnable.maxByOrNull { scoreCatalogCandidate(it, cleanModel, thinkingBudget) }
+        val bestScore = best?.let { scoreCatalogCandidate(it, cleanModel, thinkingBudget) } ?: Int.MIN_VALUE
+        return (if (best != null && bestScore > 0) best else null) to runnable
     }
 
     suspend fun resolvePlanModelNumber(
@@ -5961,37 +6123,71 @@ class AntigravityApiService(
         thinkingBudget: Int = 2048
     ): Int = withContext(Dispatchers.IO) {
         val cleanModel = modelId.removePrefix("agy:").trim()
-        val catalog = runCatching {
-            inspectLocalHubCatalog(resolvedHubUrl, useCache = true).candidates
+
+        val (cachedBest, cachedRunnable) = findBestCatalogMatch(resolvedHubUrl, cleanModel, thinkingBudget, useCache = true)
+        extractEnumNumberFromCandidate(cachedBest)?.let { return@withContext it }
+
+        val (liveBest, liveRunnable) = findBestCatalogMatch(resolvedHubUrl, cleanModel, thinkingBudget, useCache = false)
+        extractEnumNumberFromCandidate(liveBest)?.let { return@withContext it }
+
+        // Fallback to Wire GetAvailableModels catalog (supports grouped families e.g. gemini-4-hydrogen)
+        val wireModels = runCatching {
+            com.jarvisai.assistant.data.remote.services.AgyModelService.instance
+                .getAvailableModels(forceRefresh = true, hubUrl = resolvedHubUrl)
+                .getOrNull()
+                .orEmpty()
         }.getOrDefault(emptyList())
-        val runnable = catalog.filter { it.isRunnableOnLocalHub() }
-        val bestCatalog = runnable.maxByOrNull { scoreCatalogCandidate(it, cleanModel, thinkingBudget) }
-        val bestScore = bestCatalog?.let { scoreCatalogCandidate(it, cleanModel, thinkingBudget) } ?: Int.MIN_VALUE
-        if (bestCatalog != null && bestScore > 0) {
-            extractEnumNumberFromCandidate(bestCatalog)?.let { return@withContext it }
+        if (cleanModel.isNotBlank() && wireModels.isNotEmpty()) {
+            val lowerReq = cleanModel.lowercase()
+            val matchedModel = wireModels.firstOrNull { m ->
+                m.id.equals(cleanModel, ignoreCase = true) ||
+                    m.key.equals(cleanModel, ignoreCase = true) ||
+                    m.displayName.equals(cleanModel, ignoreCase = true)
+            } ?: wireModels.firstOrNull { m ->
+                val hay = listOf(m.id, m.key, m.baseName, m.displayName, m.groupKey, m.levelKey)
+                    .joinToString(" ")
+                    .lowercase()
+                val reqTokens = lowerReq.split('-', '_', ' ').filter { it.length >= 2 }
+                reqTokens.isNotEmpty() && reqTokens.all { hay.contains(it) }
+            }
+            if (matchedModel != null) {
+                val resolvedEnum = com.jarvisai.assistant.data.remote.services.AgyModelService.resolveModelEnum(matchedModel.id)
+                parseModelEnumNumber(resolvedEnum)?.let { return@withContext it }
+            }
         }
+
         buildDefaultHardcodedCandidates(cleanModel, thinkingBudget).forEach { hc ->
             extractEnumNumberFromCandidate(hc)?.let { return@withContext it }
         }
         val lower = cleanModel.lowercase()
+        val runnable = liveRunnable.ifEmpty { cachedRunnable }
         when {
             lower.contains("2.5") && lower.contains("pro") -> exa.language_server_pb.Model.MODEL_GOOGLE_GEMINI_2_5_PRO.value
             lower.contains("2.5") && lower.contains("flash") -> exa.language_server_pb.Model.MODEL_GOOGLE_GEMINI_2_5_FLASH.value
             else -> runnable.firstNotNullOfOrNull { extractEnumNumberFromCandidate(it) }
+                ?: parseModelEnumNumber(
+                    if (cleanModel.isNotBlank()) {
+                        com.jarvisai.assistant.data.remote.services.AgyModelService.resolveModelEnum(cleanModel)
+                    } else null
+                )
                 ?: exa.language_server_pb.Model.MODEL_PLACEHOLDER_M319.value
         }
     }
 
-    private fun cascadeExistsOnHub(resolvedHubUrl: String, cascadeId: String, context: Context? = null): Boolean {
+    private suspend fun cascadeExistsOnHub(
+        resolvedHubUrl: String,
+        cascadeId: String,
+        context: Context? = null
+    ): Boolean {
         if (cascadeId.isBlank()) return false
-        return runCatching {
-            val targetUrl = "$resolvedHubUrl/GetCascadeTrajectory"
+        var tryGrpc = false
+        val httpFound = runCatching {
+            val targetUrl = "$resolvedHubUrl/GetCascadeTrajectorySteps"
             val builder = Request.Builder()
                 .url(targetUrl)
                 .post(
                     JSONObject()
                         .put("cascadeId", cascadeId)
-                        .put("cascade_id", cascadeId)
                         .toString()
                         .toRequestBody(jsonMediaType)
                 )
@@ -5999,54 +6195,71 @@ class AntigravityApiService(
                 com.jarvisai.assistant.voice.agy.AgyVoiceHubResolver.attachHubAuthHeaders(builder, httpUrl, context)
             }
             AgyOkHttpClient.client.newCall(builder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) false
-                else {
-                    val root = JSONObject(resp.body?.string().orEmpty())
-                    root.has("trajectory") || root.has("steps")
+                if (resp.code == 404 || resp.code == 415 || resp.code == 501) {
+                    tryGrpc = true
+                    false
+                } else if (!resp.isSuccessful) {
+                    false
+                } else {
+                    val root = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                    root != null && (root.has("steps") || root.has("trajectory")) && !root.has("error")
                 }
             }
+        }.getOrElse {
+            tryGrpc = true
+            false
+        }
+        if (httpFound) return true
+        if (!tryGrpc) return false
+
+        return runCatching {
+            com.jarvisai.assistant.data.remote.services.AgyConversationService.instance
+                .getCascadeTrajectorySteps(cascadeId, resolvedHubUrl)
+                .isSuccess
         }.getOrDefault(false)
     }
 
-    private fun syncCascadeMcpAndWorkspace(
+    private suspend fun syncCascadeMcpAndWorkspace(
         resolvedHubUrl: String,
         cascadeId: String,
         workspaceUri: String,
         mcpServersArr: JSONArray,
         context: Context? = null
     ) {
-        runCatching {
-            val payload = JSONObject().apply {
-                put("cascadeId", cascadeId)
-                put("cascade_id", cascadeId)
-                put("workspaceUri", workspaceUri)
-                put("workspaceUris", JSONArray().put(workspaceUri))
-                put("config", JSONObject().put("mcpServers", mcpServersArr))
-            }.toString().toRequestBody(jsonMediaType)
-            val cfgUrl = "$resolvedHubUrl/UpdateCascadeConfig"
-            val cfgBuilder = Request.Builder().url(cfgUrl).post(payload)
-            cfgUrl.toHttpUrlOrNull()?.let {
-                com.jarvisai.assistant.voice.agy.AgyVoiceHubResolver.attachHubAuthHeaders(cfgBuilder, it, context)
-            }
-            AgyOkHttpClient.client.newCall(cfgBuilder.build()).execute().close()
+        if (context != null) {
+            runCatching { LocalServerManager.provisionEmbeddedMcpConfig(context) }
         }
-        runCatching {
-            val wsPayload = JSONObject().apply {
-                put("workspaceUri", workspaceUri)
-                put("workspace", workspaceUri)
-            }.toString().toRequestBody(jsonMediaType)
-            val wsUrl = "$resolvedHubUrl/AddTrackedWorkspace"
-            val wsBuilder = Request.Builder().url(wsUrl).post(wsPayload)
-            wsUrl.toHttpUrlOrNull()?.let {
-                com.jarvisai.assistant.voice.agy.AgyVoiceHubResolver.attachHubAuthHeaders(wsBuilder, it, context)
+        var shouldTryGrpc = false
+        val refreshedHttp = runCatching {
+            val refreshUrl = "$resolvedHubUrl/RefreshMcpServers"
+            val refreshBuilder = Request.Builder()
+                .url(refreshUrl)
+                .post("{}".toRequestBody(jsonMediaType))
+            refreshUrl.toHttpUrlOrNull()?.let {
+                com.jarvisai.assistant.voice.agy.AgyVoiceHubResolver.attachHubAuthHeaders(refreshBuilder, it, context)
             }
-            AgyOkHttpClient.client.newCall(wsBuilder.build()).execute().close()
+            AgyOkHttpClient.client.newCall(refreshBuilder.build()).execute().use { resp ->
+                if (resp.code == 404 || resp.code == 415 || resp.code == 501) {
+                    shouldTryGrpc = true
+                }
+                resp.isSuccessful
+            }
+        }.getOrElse {
+            shouldTryGrpc = true
+            false
+        }
+        if (!refreshedHttp && shouldTryGrpc) {
+            runCatching {
+                com.jarvisai.assistant.data.remote.services.AgyMcpService.instance
+                    .refreshMcpServers(resolvedHubUrl)
+            }
         }
     }
 
     /**
      * Ensures the chat's Antigravity cascade exists on the active hub (starting it with workspace
      * + MCP config if needed) and returns `(cascadeId, planModelNumber)` for `/voice/ws`.
+     * Fails fast if the hub refuses cascade creation so `/voice/ws` never binds to a phantom UUID.
      */
     suspend fun ensureCascadeReadyForVoiceCall(
         context: Context,
@@ -6059,6 +6272,8 @@ class AntigravityApiService(
         if (!isRemote) {
             LocalServerManager.ensureAgyHubAvailable(context)
         }
+        runCatching { LocalServerManager.provisionEmbeddedMcpConfig(context) }
+
         val resolvedHubUrl = resolveServiceHubBaseUrl(context)
         val resolvedWorkDir = workspaceDir.trim().trimEnd('/').ifBlank {
             LocalEnvironmentManager.getIsolatedProjectsDir(context).absolutePath
@@ -6081,7 +6296,13 @@ class AntigravityApiService(
         val currentSpec = catalog.filter { it.isRunnableOnLocalHub() }
             .maxByOrNull { scoreCatalogCandidate(it, cleanModel, 2048) }
             ?: buildDefaultHardcodedCandidates(cleanModel, 2048).firstOrNull()
-            ?: CatalogModelCandidate(enumTag = planModelNumber, label = cleanModel.ifBlank { "Gemini" })
+            ?: CatalogModelCandidate(
+                enumTag = planModelNumber,
+                protoName = parseModelEnumNumber(planModelNumber.toString())?.let { tag ->
+                    runCatching { exa.language_server_pb.Model.fromValue(tag)?.name }.getOrNull()
+                },
+                label = cleanModel.ifBlank { "Gemini" }
+            )
 
         val targetCid = preferredCascadeId.trim()
             .ifBlank { sessionCascadeIds[sessionId].orEmpty() }
@@ -6095,62 +6316,92 @@ class AntigravityApiService(
             sessionCascadeIds[sessionId] = targetCid
             targetCid
         } else {
-            ensureLocalCascadeStarted(
+            startLocalCascadeVerified(
                 targetCascadeId = targetCid,
                 sessionId = sessionId,
                 resolvedHubUrl = resolvedHubUrl,
                 workspaceUri = workspaceUri,
                 hubMetadataJson = hubMetadataJson,
                 currentSpec = currentSpec,
-                mcpServersArr = mcpServersArr
-            )
+                context = context
+            ).getOrThrow()
         }
 
         syncCascadeMcpAndWorkspace(resolvedHubUrl, effectiveCid, workspaceUri, mcpServersArr, context)
         effectiveCid to planModelNumber
     }
 
-    /**
-     * Fetches the current trajectory state for an active voice-call cascade so Agentra's chat UI
-     * reflects spoken user turns, thinking, tool calls, and replies in real time.
-     */
-    suspend fun fetchCascadeVoiceSnapshot(
+    private fun fetchCascadeVoiceSummary(
+        resolvedHubUrl: String,
         cascadeId: String,
-        context: Context? = null
-    ): CascadeVoiceSnapshot? = withContext(Dispatchers.IO) {
-        if (cascadeId.isBlank()) return@withContext null
-        val resolvedHubUrl = resolveServiceHubBaseUrl(context)
-        val body = runCatching {
-            val targetUrl = "$resolvedHubUrl/GetCascadeTrajectory"
-            val builder = Request.Builder()
-                .url(targetUrl)
-                .post(
-                    JSONObject()
-                        .put("cascadeId", cascadeId)
-                        .put("cascade_id", cascadeId)
-                        .toString()
-                        .toRequestBody(jsonMediaType)
-                )
-            targetUrl.toHttpUrlOrNull()?.let { httpUrl ->
-                com.jarvisai.assistant.voice.agy.AgyVoiceHubResolver.attachHubAuthHeaders(builder, httpUrl, context)
-            }
-            AgyOkHttpClient.client.newCall(builder.build()).execute().use { resp ->
-                if (resp.isSuccessful) resp.body?.string() else null
-            }
-        }.getOrNull() ?: return@withContext null
+        context: Context?
+    ): Pair<String, String> = runCatching {
+        val targetUrl = "$resolvedHubUrl/GetAllCascadeTrajectories"
+        val builder = Request.Builder()
+            .url(targetUrl)
+            .post("{}".toRequestBody(jsonMediaType))
+        targetUrl.toHttpUrlOrNull()?.let { httpUrl ->
+            com.jarvisai.assistant.voice.agy.AgyVoiceHubResolver.attachHubAuthHeaders(builder, httpUrl, context)
+        }
+        AgyOkHttpClient.client.newCall(builder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) return@use "" to ""
+            val root = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                ?: return@use "" to ""
+            val mapObj = root.optJSONObject("trajectorySummaries")
+                ?: root.optJSONObject("trajectory_summaries")
+                ?: root.optJSONObject("summaries")
+                ?: return@use "" to ""
+            val entry = mapObj.optJSONObject(cascadeId) ?: return@use "" to ""
+            val title = entry.optString("summary", "").trim()
+                .ifBlank { extractTrajectoryTitle(entry, entry) }
+            val status = listOfNotNull(
+                entry.optString("status").takeIf { it.isNotBlank() },
+                entry.optString("cascadeStatus").takeIf { it.isNotBlank() },
+                entry.optString("runStatus").takeIf { it.isNotBlank() },
+                entry.optString("run_status").takeIf { it.isNotBlank() }
+            ).firstOrNull().orEmpty()
+            title to status
+        }
+    }.getOrDefault("" to "")
 
-        val root = runCatching { JSONObject(body) }.getOrNull() ?: return@withContext null
-        val trajectory = root.optJSONObject("trajectory") ?: root
-        val status = listOfNotNull(
-            trajectory.optString("status").takeIf { it.isNotBlank() },
-            root.optString("status").takeIf { it.isNotBlank() },
-            root.optString("cascadeStatus").takeIf { it.isNotBlank() },
-            trajectory.optString("cascadeStatus").takeIf { it.isNotBlank() },
-            root.optString("runStatus").takeIf { it.isNotBlank() },
-            trajectory.optString("runStatus").takeIf { it.isNotBlank() }
-        ).firstOrNull().orEmpty()
-        val title = extractTrajectoryTitle(root, trajectory)
-        val steps = trajectory.optJSONArray("steps") ?: root.optJSONArray("steps") ?: JSONArray()
+    private fun extractUserTagsFromJson(ui: JSONObject?): List<String> {
+        val tagsArr = ui?.optJSONArray("tags") ?: return emptyList()
+        return (0 until tagsArr.length()).mapNotNull { idx ->
+            tagsArr.optString(idx, "").trim().takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun extractUserRawFromJson(step: JSONObject): String {
+        val ui = step.optJSONObject("userInput") ?: step.optJSONObject("user_input")
+        if (ui != null) {
+            val direct = ui.optString("userResponse", "")
+                .ifBlank { ui.optString("user_response", "") }
+                .ifBlank { ui.optString("rawText", "") }
+                .ifBlank { ui.optString("text", "") }
+                .ifBlank { ui.optString("query", "") }
+                .ifBlank { ui.optString("content", "") }
+            val items = ui.optJSONArray("items")
+            if (items != null && items.length() > 0) {
+                val joined = (0 until items.length()).mapNotNull { idx ->
+                    val itemObj = items.optJSONObject(idx) ?: return@mapNotNull null
+                    itemObj.optString("text", "")
+                        .ifBlank { itemObj.optJSONObject("item")?.optString("text", "").orEmpty() }
+                        .ifBlank { itemObj.optString("content", "") }
+                        .takeIf { it.isNotBlank() }
+                }.joinToString("\n")
+                if (joined.isNotBlank()) return joined
+            }
+            if (direct.isNotBlank()) return direct
+        }
+        return step.optString("text", "")
+    }
+
+    private fun buildVoiceSnapshotFromJsonSteps(
+        cascadeId: String,
+        title: String,
+        status: String,
+        steps: JSONArray
+    ): CascadeVoiceSnapshot {
         val isExplicitlyIdle = isCascadeIdleStatus(status)
         val isCascadeActive = isCascadeRunningStatus(status)
 
@@ -6167,37 +6418,16 @@ class AntigravityApiService(
             }
         }
 
-        fun extractUserRaw(step: JSONObject): String {
-            val ui = step.optJSONObject("userInput") ?: step.optJSONObject("user_input")
-            if (ui != null) {
-                val items = ui.optJSONArray("items")
-                if (items != null && items.length() > 0) {
-                    val joined = (0 until items.length()).mapNotNull { idx ->
-                        val itemObj = items.optJSONObject(idx) ?: return@mapNotNull null
-                        itemObj.optString("text", "")
-                            .ifBlank { itemObj.optJSONObject("item")?.optString("text", "").orEmpty() }
-                            .ifBlank { itemObj.optString("content", "") }
-                            .takeIf { it.isNotBlank() }
-                    }.joinToString("\n")
-                    if (joined.isNotBlank()) return joined
-                }
-                val direct = ui.optString("userResponse", "")
-                    .ifBlank { ui.optString("rawText", "") }
-                    .ifBlank { ui.optString("text", "") }
-                    .ifBlank { ui.optString("content", "") }
-                if (direct.isNotBlank()) return direct
-            }
-            return step.optString("text", "")
-        }
-
         val turns = mutableListOf<CascadeTurnSnapshot>()
         for (uPos in userIndices.indices) {
             val uIdx = userIndices[uPos]
             val endIdx = if (uPos + 1 < userIndices.size) userIndices[uPos + 1] else steps.length()
             val uStep = steps.optJSONObject(uIdx) ?: continue
-            val userRaw = extractUserRaw(uStep)
-            if (userRaw.isBlank()) continue
-            val isVoice = com.jarvisai.assistant.voice.agy.VoiceTurn.isVoiceTurn(userRaw)
+            val uiObj = uStep.optJSONObject("userInput") ?: uStep.optJSONObject("user_input")
+            val userTags = extractUserTagsFromJson(uiObj)
+            val userRaw = extractUserRawFromJson(uStep)
+            if (userRaw.isBlank() && userTags.isEmpty()) continue
+            val isVoice = com.jarvisai.assistant.voice.agy.VoiceTurn.isVoiceTurn(userRaw, userTags)
 
             val thoughtParts = mutableListOf<String>()
             val replyParts = mutableListOf<String>()
@@ -6227,31 +6457,55 @@ class AntigravityApiService(
                     ?: step.optJSONObject("notify_user")
                 val rText = plannerResp?.optString("response", "")
                     ?.ifBlank { plannerResp.optString("modifiedResponse", "") }
+                    ?.ifBlank { plannerResp.optString("modified_response", "") }
                     ?.ifBlank {
                         notifyObj?.let { n ->
-                            n.optString("message", "")
+                            n.optString("notificationContent", "")
+                                .ifBlank { n.optString("notification_content", "") }
+                                .ifBlank { n.optString("message", "") }
                                 .ifBlank { n.optString("Message", "") }
-                                .ifBlank { n.optString("notificationContent", "") }
                         } ?: ""
                     }.orEmpty().trim()
                 if (rText.isNotBlank()) replyParts.add(rText)
 
-                val rc = step.optJSONObject("runCommand")
-                val cmdStatus = step.optJSONObject("commandStatus")
-                val viewFile = step.optJSONObject("viewFile")
-                val viewOutline = step.optJSONObject("viewFileOutline") ?: step.optJSONObject("viewCodeItem")
-                val writeFile = step.optJSONObject("writeToFile")
-                val replaceFile = step.optJSONObject("replaceFileContent") ?: step.optJSONObject("multiReplaceFileContent")
-                val codeAction = step.optJSONObject("codeAction")
-                val listDir = step.optJSONObject("listDirectory") ?: step.optJSONObject("findByName")
-                val grepSearch = step.optJSONObject("grepSearch") ?: step.optJSONObject("codeSearch")
-                val webSearch = step.optJSONObject("searchWeb") ?: step.optJSONObject("readUrlContent")
-                val subagent = step.optJSONObject("subagent") ?: step.optJSONObject("taskBoundary")
-                val mcpTool = step.optJSONObject("mcp") ?: step.optJSONObject("mcpTool")
-                val toolInv = step.optJSONObject("toolInvocation") ?: step.optJSONObject("toolCall")
+                val rc = step.optJSONObject("runCommand") ?: step.optJSONObject("run_command")
+                val cmdStatus = step.optJSONObject("commandStatus") ?: step.optJSONObject("command_status")
+                val viewFile = step.optJSONObject("viewFile") ?: step.optJSONObject("view_file")
+                val viewOutline = step.optJSONObject("viewFileOutline")
+                    ?: step.optJSONObject("viewCodeItem")
+                    ?: step.optJSONObject("view_file_outline")
+                    ?: step.optJSONObject("view_code_item")
+                val writeFile = step.optJSONObject("writeToFile") ?: step.optJSONObject("write_to_file")
+                val replaceFile = step.optJSONObject("replaceFileContent")
+                    ?: step.optJSONObject("multiReplaceFileContent")
+                    ?: step.optJSONObject("replace_file_content")
+                    ?: step.optJSONObject("multi_replace_file_content")
+                val codeAction = step.optJSONObject("codeAction") ?: step.optJSONObject("code_action")
+                val listDir = step.optJSONObject("listDirectory")
+                    ?: step.optJSONObject("findByName")
+                    ?: step.optJSONObject("list_directory")
+                val grepSearch = step.optJSONObject("grepSearch")
+                    ?: step.optJSONObject("codeSearch")
+                    ?: step.optJSONObject("grep_search")
+                    ?: step.optJSONObject("code_search")
+                val webSearch = step.optJSONObject("searchWeb")
+                    ?: step.optJSONObject("readUrlContent")
+                    ?: step.optJSONObject("search_web")
+                    ?: step.optJSONObject("read_url_content")
+                val subagent = step.optJSONObject("subagent")
+                    ?: step.optJSONObject("taskBoundary")
+                    ?: step.optJSONObject("task_boundary")
+                val mcpTool = step.optJSONObject("mcp")
+                    ?: step.optJSONObject("mcpTool")
+                    ?: step.optJSONObject("mcp_tool")
+                val toolInv = step.optJSONObject("toolInvocation")
+                    ?: step.optJSONObject("toolCall")
+                    ?: step.optJSONObject("tool_invocation")
+                    ?: step.optJSONObject("tool_call")
                 val gen = step.optJSONObject("generic")
                 val meta = step.optJSONObject("metadata")
                 val reqInteraction = step.optJSONObject("requestedInteraction")
+                    ?: step.optJSONObject("requested_interaction")
 
                 val toolName = resolveCortexStepToolName(
                     stepType, rc, cmdStatus, viewFile, viewOutline, writeFile, replaceFile,
@@ -6261,6 +6515,7 @@ class AntigravityApiService(
                 val isToolStep = stepType == "CORTEX_STEP_STATUS_TOOL_CALL" ||
                     stepType == "CORTEX_STEP_TYPE_TOOL_CALL" ||
                     stepType == "CORTEX_STEP_TYPE_TOOL_RESULT" ||
+                    stepType == "CORTEX_STEP_TYPE_MCP_TOOL" ||
                     stepType == "TRAJECTORY_STEP_TYPE_TOOL_CALL" ||
                     stepType == "TRAJECTORY_STEP_TYPE_TOOL_RESULT" ||
                     stepType == "TRAJECTORY_STEP_TYPE_FILE_EDIT" ||
@@ -6313,6 +6568,7 @@ class AntigravityApiService(
                     stepIndex = uIdx,
                     stepKey = "${cascadeId}_user_$uIdx",
                     userRawText = userRaw,
+                    userTags = userTags,
                     isVoiceTurn = isVoice,
                     thought = thoughtParts.joinToString("\n").trim(),
                     reply = replyParts.joinToString("\n\n").trim(),
@@ -6324,7 +6580,7 @@ class AntigravityApiService(
 
         val lastTurn = turns.lastOrNull()
         val running = lastTurn != null && !lastTurn.completed
-        CascadeVoiceSnapshot(
+        return CascadeVoiceSnapshot(
             cascadeId = cascadeId,
             title = title,
             status = status,
@@ -6337,6 +6593,178 @@ class AntigravityApiService(
             allTurns = turns
         )
     }
+
+    private fun buildVoiceSnapshotFromProtoSteps(
+        cascadeId: String,
+        title: String,
+        status: String,
+        steps: List<exa.language_server_pb.Step>
+    ): CascadeVoiceSnapshot {
+        val engine = com.jarvisai.assistant.domain.chat.TrajectoryEngine()
+        val isExplicitlyIdle = isCascadeIdleStatus(status)
+        val isCascadeActive = isCascadeRunningStatus(status)
+
+        val userIndices = steps.indices.filter { idx ->
+            val step = steps[idx]
+            step.type == exa.language_server_pb.CortexStepType.CORTEX_STEP_TYPE_USER_INPUT || step.user_input != null
+        }
+
+        val turns = mutableListOf<CascadeTurnSnapshot>()
+        for (uPos in userIndices.indices) {
+            val uIdx = userIndices[uPos]
+            val endIdx = if (uPos + 1 < userIndices.size) userIndices[uPos + 1] else steps.size
+            val uStep = steps[uIdx]
+            val userTags = uStep.user_input?.tags.orEmpty()
+            val userRaw = engine.extractUserText(uStep.user_input)
+            if (userRaw.isBlank() && userTags.isEmpty()) continue
+            val isVoice = com.jarvisai.assistant.voice.agy.VoiceTurn.isVoiceTurn(userRaw, userTags)
+
+            val thoughtParts = mutableListOf<String>()
+            val replyParts = mutableListOf<String>()
+            val turnTools = mutableListOf<ToolCall>()
+            var anyStepRunning = false
+            val isLastTurn = uPos == userIndices.lastIndex
+
+            for (i in (uIdx + 1) until endIdx) {
+                val step = steps[i]
+                val stepStatus = step.status.name
+                val stepType = step.type.name
+                val stepDone = isStepDoneStatus(stepStatus)
+                if (!stepDone && isLastTurn && !isExplicitlyIdle &&
+                    isStepActiveStatus(stepStatus, stepType, stepDone, isExplicitlyIdle, i == endIdx - 1)
+                ) {
+                    anyStepRunning = true
+                }
+
+                step.planner_response?.let { pr ->
+                    pr.thinking.trim().takeIf { it.isNotBlank() }?.let { thoughtParts.add(it) }
+                    val r = pr.response.ifBlank { pr.modified_response }.trim()
+                    if (r.isNotBlank()) replyParts.add(r)
+                } ?: step.notify_user?.notification_content?.trim()?.takeIf { it.isNotBlank() }?.let {
+                    replyParts.add(it)
+                }
+
+                val extracted = engine.extractToolCallFromStep(step, i)
+                if (extracted != null) {
+                    turnTools.add(extracted.copy(id = "${cascadeId}_step_$i"))
+                }
+            }
+
+            val completed = !isLastTurn || (!isCascadeActive && !anyStepRunning && (replyParts.isNotEmpty() || turnTools.isNotEmpty() || isExplicitlyIdle))
+            turns.add(
+                CascadeTurnSnapshot(
+                    stepIndex = uIdx,
+                    stepKey = "${cascadeId}_user_$uIdx",
+                    userRawText = userRaw,
+                    userTags = userTags,
+                    isVoiceTurn = isVoice,
+                    thought = thoughtParts.joinToString("\n").trim(),
+                    reply = replyParts.joinToString("\n\n").trim(),
+                    toolCalls = turnTools,
+                    completed = completed
+                )
+            )
+        }
+
+        val lastTurn = turns.lastOrNull()
+        val running = lastTurn != null && !lastTurn.completed
+        return CascadeVoiceSnapshot(
+            cascadeId = cascadeId,
+            title = title,
+            status = status,
+            isRunning = running,
+            isIdle = isExplicitlyIdle || !running,
+            streamingReply = if (running) lastTurn?.reply.orEmpty() else "",
+            streamingThought = if (running) lastTurn?.thought.orEmpty() else "",
+            streamingTools = if (running) lastTurn?.toolCalls.orEmpty() else emptyList(),
+            completedTurns = turns.filter { it.completed },
+            allTurns = turns
+        )
+    }
+
+    /**
+     * Fetches the current trajectory state for an active voice-call cascade via
+     * `GetCascadeTrajectorySteps` + `GetAllCascadeTrajectories` (with Wire gRPC fallback)
+     * so Agentra's chat UI reflects spoken user turns, thinking, tool calls, and replies live.
+     */
+    suspend fun fetchCascadeVoiceSnapshot(
+        cascadeId: String,
+        context: Context? = null
+    ): CascadeVoiceSnapshot? = withContext(Dispatchers.IO) {
+        if (cascadeId.isBlank()) return@withContext null
+        val resolvedHubUrl = resolveServiceHubBaseUrl(context)
+
+        var shouldTryGrpc = false
+        val jsonBody = runCatching {
+            val targetUrl = "$resolvedHubUrl/GetCascadeTrajectorySteps"
+            val builder = Request.Builder()
+                .url(targetUrl)
+                .post(
+                    JSONObject()
+                        .put("cascadeId", cascadeId)
+                        .toString()
+                        .toRequestBody(jsonMediaType)
+                )
+            targetUrl.toHttpUrlOrNull()?.let { httpUrl ->
+                com.jarvisai.assistant.voice.agy.AgyVoiceHubResolver.attachHubAuthHeaders(builder, httpUrl, context)
+            }
+            AgyOkHttpClient.client.newCall(builder.build()).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    resp.body?.string()
+                } else {
+                    if (resp.code == 404 || resp.code == 415 || resp.code == 501) {
+                        shouldTryGrpc = true
+                    }
+                    null
+                }
+            }
+        }.getOrElse {
+            shouldTryGrpc = true
+            null
+        }
+
+        val root = jsonBody?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (root != null) {
+            val trajectory = root.optJSONObject("trajectory") ?: root
+            val inlineStatus = listOfNotNull(
+                trajectory.optString("status").takeIf { it.isNotBlank() },
+                root.optString("status").takeIf { it.isNotBlank() },
+                root.optString("cascadeStatus").takeIf { it.isNotBlank() },
+                trajectory.optString("cascadeStatus").takeIf { it.isNotBlank() },
+                root.optString("runStatus").takeIf { it.isNotBlank() },
+                trajectory.optString("runStatus").takeIf { it.isNotBlank() }
+            ).firstOrNull().orEmpty()
+            val inlineTitle = extractTrajectoryTitle(root, trajectory)
+            val steps = trajectory.optJSONArray("steps") ?: root.optJSONArray("steps") ?: JSONArray()
+            val (summaryTitle, summaryStatus) = if (inlineStatus.isBlank() || inlineTitle.isBlank()) {
+                fetchCascadeVoiceSummary(resolvedHubUrl, cascadeId, context)
+            } else {
+                "" to ""
+            }
+            return@withContext buildVoiceSnapshotFromJsonSteps(
+                cascadeId = cascadeId,
+                title = inlineTitle.ifBlank { summaryTitle },
+                status = inlineStatus.ifBlank { summaryStatus },
+                steps = steps
+            )
+        }
+
+        if (!shouldTryGrpc) return@withContext null
+
+        val wireSteps = runCatching {
+            com.jarvisai.assistant.data.remote.services.AgyConversationService.instance
+                .getCascadeTrajectorySteps(cascadeId, resolvedHubUrl)
+                .getOrNull()
+        }.getOrNull() ?: return@withContext null
+
+        val (summaryTitle, summaryStatus) = fetchCascadeVoiceSummary(resolvedHubUrl, cascadeId, context)
+        buildVoiceSnapshotFromProtoSteps(
+            cascadeId = cascadeId,
+            title = summaryTitle,
+            status = summaryStatus,
+            steps = wireSteps
+        )
+    }
 }
 
 data class CascadeTurnSnapshot(
@@ -6347,7 +6775,8 @@ data class CascadeTurnSnapshot(
     val thought: String,
     val reply: String,
     val toolCalls: List<ToolCall>,
-    val completed: Boolean
+    val completed: Boolean,
+    val userTags: List<String> = emptyList()
 )
 
 data class CascadeVoiceSnapshot(
