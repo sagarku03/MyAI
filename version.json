@@ -1,18 +1,11 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.228",
-  "version_code": 40228,
-  "tag_name": "v4.0.228",
+  "version_name": "4.0.229",
+  "version_code": 40229,
+  "tag_name": "v4.0.229",
   "channel": "stable",
   "changelog": [
-    "Align Phase4BugFixesAndFeaturesTest assertions with NetcapFeature offMcpAnswer and PromptExpansion tag",
-    "Pre-cache Robolectric SDK jars from GCS mirror in CI to avoid Maven Central 429 rate limits",
-    "Fix AuthPreferences and PromptExpansion test calls in Phase4BugFixesAndFeaturesTest",
-    "Pass context and resolvedContext into pollLocalCascadeTrajectoryTurn",
-    "Extract streamViaLocalCascadeHub and poll helpers to keep streamGenerateContent under JVM 64KB limit",
-    "Fix remaining 3 compile errors in SlashCommandOverlay, ChatCommandRunDialog, FileExplorerDialog",
-    "Fix CI build errors across scriptAssets, Agy backend, MCP presets, IDE & UI components",
-    "feat: full antigem parity, bugfixes, netcap v2, mini-apps, coding-agent chat & unit tests"
+    "Fix Antigravity voice cascade startup, gRPC/snapshot sync, and MCP browser_mcp/jarvis_mcp parity"
   ]
 }
