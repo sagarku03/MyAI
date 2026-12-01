@@ -1091,9 +1091,16 @@ class AntigravityApiService(
         }
 
         val mcpDisplay = mcpTool?.let { mcp ->
-            val tName = mcp.optString("toolName", "").ifBlank { mcp.optString("name", "") }
+            val tc = mcp.optJSONObject("toolCall") ?: mcp.optJSONObject("tool_call")
+            val tName = mcp.optString("toolName", "")
+                .ifBlank { mcp.optString("name", "") }
+                .ifBlank { tc?.optString("name", "").orEmpty() }
             val srv = mcp.optString("serverName", "")
-            val args = mcp.optString("argumentsJson", "").trim()
+                .ifBlank { mcp.optString("server_name", "") }
+            val args = mcp.optString("argumentsJson", "")
+                .ifBlank { tc?.optString("argumentsJson", "").orEmpty() }
+                .ifBlank { tc?.optString("arguments_json", "").orEmpty() }
+                .trim()
             when {
                 tName.isNotBlank() && args.isNotBlank() && args != "{}" -> "$tName(${args.take(80)})"
                 tName.isNotBlank() -> tName
@@ -1175,7 +1182,11 @@ class AntigravityApiService(
         }
 
         val mcpOut = mcpTool?.let { mcp ->
-            val resObj = mcp.opt("result") ?: mcp.opt("response") ?: mcp.opt("output")
+            val resObj = mcp.opt("resultString")?.takeIf { it.toString().isNotBlank() }
+                ?: mcp.opt("result_string")?.takeIf { it.toString().isNotBlank() }
+                ?: mcp.opt("result")
+                ?: mcp.opt("response")
+                ?: mcp.opt("output")
             when (resObj) {
                 is JSONObject -> {
                     val contentArr = resObj.optJSONArray("content")
@@ -5822,7 +5833,13 @@ class AntigravityApiService(
         grepSearch != null || stepType == "CORTEX_STEP_TYPE_GREP_SEARCH" || stepType == "CORTEX_STEP_TYPE_CODE_SEARCH" -> "grep_search"
         webSearch != null || stepType == "CORTEX_STEP_TYPE_SEARCH_WEB" || stepType == "CORTEX_STEP_TYPE_READ_URL_CONTENT" -> "web_search"
         subagent != null || stepType.contains("SUBAGENT", ignoreCase = true) || stepType == "CORTEX_STEP_TYPE_TASK_BOUNDARY" -> "subagent"
-        mcpTool != null || stepType.contains("MCP", ignoreCase = true) -> mcpTool?.optString("toolName", "mcp_tool").orEmpty().ifBlank { "mcp_tool" }
+        mcpTool != null || stepType.contains("MCP", ignoreCase = true) -> {
+            val tc = mcpTool?.optJSONObject("toolCall") ?: mcpTool?.optJSONObject("tool_call")
+            mcpTool?.optString("toolName", "").orEmpty()
+                .ifBlank { tc?.optString("name", "").orEmpty() }
+                .ifBlank { mcpTool?.optString("name", "").orEmpty() }
+                .ifBlank { "mcp_tool" }
+        }
         toolInv != null -> toolInv.optString("toolName", "").ifBlank { toolInv.optString("name", "tool") }
         gen?.has("CommandLine") == true -> "bash"
         !gen?.optString("name", "").isNullOrBlank() -> gen?.optString("name", "tool") ?: "tool"
@@ -6646,7 +6663,24 @@ class AntigravityApiService(
 
                 val extracted = engine.extractToolCallFromStep(step, i)
                 if (extracted != null) {
-                    turnTools.add(extracted.copy(id = "${cascadeId}_step_$i"))
+                    val mappedStatus = when (extracted.status.uppercase()) {
+                        "RUNNING" -> ToolCallStatus.RUNNING
+                        "FAILED", "ERROR", "TERMINATED" -> ToolCallStatus.FAILED
+                        "PENDING_APPROVAL", "WAITING" -> ToolCallStatus.PENDING_APPROVAL
+                        else -> ToolCallStatus.SUCCESS
+                    }
+                    turnTools.add(
+                        ToolCall(
+                            id = "${cascadeId}_step_$i",
+                            stepIndex = extracted.stepIndex ?: i,
+                            name = extracted.name,
+                            command = extracted.command,
+                            output = extracted.output,
+                            status = mappedStatus,
+                            durationMs = extracted.durationMs ?: 0L,
+                            exitCode = extracted.exitCode
+                        )
+                    )
                 }
             }
 

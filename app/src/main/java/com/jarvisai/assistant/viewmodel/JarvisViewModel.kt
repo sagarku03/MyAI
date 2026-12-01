@@ -5675,7 +5675,7 @@ class JarvisViewModel(
 
                         val parsedVoice = com.jarvisai.assistant.voice.agy.VoiceTurn.parse(turn.userRawText, turn.userTags)
                         val userDisplay = parsedVoice?.spoken?.trim()?.takeIf { it.isNotBlank() }
-                            ?: com.jarvisai.assistant.voice.agy.VoiceTurn.displayText(turn.userRawText).trim()
+                            ?: com.jarvisai.assistant.voice.agy.VoiceTurn.displayText(turn.userRawText, turn.userTags).trim()
 
                         if (!insertedUserIds.containsKey(turn.stepKey)) {
                             val preIdx = if (!baselineCaptured && userDisplay.isNotBlank()) {
@@ -5697,7 +5697,9 @@ class JarvisViewModel(
                                     !trimmedRaw.startsWith("<voice_instructions>") &&
                                     !trimmedRaw.startsWith("<talker_agent_context>")
                                 ) {
-                                    val spokenLine = parsedVoice?.spoken?.trim().orEmpty()
+                                    val spokenLine = parsedVoice?.spoken?.trim()
+                                        ?.ifBlank { parsedVoice.voiceLine?.trim().orEmpty() }
+                                        .orEmpty()
                                     if (spokenLine.isNotBlank()) {
                                         "<voice_instructions><talker_agent_context>user: $spokenLine\n</talker_agent_context></voice_instructions>\n${turn.userRawText}"
                                     } else {

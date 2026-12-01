@@ -411,7 +411,11 @@ class AgyVoiceCascadePipelineTest {
             assertTrue(turn.userTags.contains("voice_turn"))
             val parsedVoice = VoiceTurn.parse(turn.userRawText, turn.userTags)
             assertNotNull(parsedVoice)
-            assertEquals("Mere inbuilt browser mein MC Stan song play karo", parsedVoice!!.spoken)
+            assertEquals("Mere inbuilt browser mein MC Stan song play karo", parsedVoice!!.voiceLine)
+            assertEquals(
+                "Mere inbuilt browser mein MC Stan song play karo",
+                VoiceTurn.displayText(turn.userRawText, turn.userTags)
+            )
             assertEquals("Need to open YouTube in browser_mcp.", turn.thought)
             assertEquals("Opening MC Stan song in the in-app browser.", turn.reply)
             assertTrue(

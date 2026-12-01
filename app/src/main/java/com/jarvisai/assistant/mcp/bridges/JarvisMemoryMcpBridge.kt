@@ -150,8 +150,8 @@ object JarvisMemoryMcpBridge {
                     put("minimized", voice.minimized)
                     put("conversation_id", voice.conversationId ?: JSONObject.NULL)
                     put("title", voice.title)
-                    put("voice_name", voice.voiceName)
-                    put("model", voice.model)
+                    put("voice_name", voice.voice)
+                    put("language", voice.language)
                 })
                 val tabs = BrowserSessionManager.instance.tabsState.value
                 val activeTabId = BrowserSessionManager.instance.activeTabIdState.value
