@@ -182,7 +182,11 @@ fun JarvisUnifiedCommandBar(
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("jarvis_unified_command_bar"),
         shape = RoundedCornerShape(12.dp),
-        color = themeColors.surface,
+        color = if (themeColors.isDark) {
+            androidx.compose.ui.graphics.lerp(themeColors.surface, themeColors.surfaceElevated, 0.35f)
+        } else {
+            themeColors.surface
+        },
         border = BorderStroke(
             width = 1.dp,
             color = when {

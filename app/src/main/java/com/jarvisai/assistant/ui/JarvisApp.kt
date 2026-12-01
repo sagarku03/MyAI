@@ -1327,8 +1327,11 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                 else -> "Agentra"
             }
 
+            val jarvisThemeColors = com.example.ui.theme.JarvisTheme.colors
+            val mainCanvasColor = if (jarvisThemeColors.isDark) jarvisThemeColors.surface else jarvisThemeColors.background
+
             Scaffold(
-                containerColor = com.example.ui.theme.JarvisTheme.colors.background,
+                containerColor = mainCanvasColor,
                 topBar = {
                     if (activeScreen == "home") {
                         JarvisUnifiedTopBar(
@@ -2067,7 +2070,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                         .fillMaxSize()
                         .padding(paddingValues)
                         .consumeWindowInsets(paddingValues)
-                        .background(Color(0xFF000000))
+                        .background(mainCanvasColor)
                 ) {
                     com.jarvisai.assistant.ui.antigravity.AntigravityStageTopBanners(
                         activeScreen = activeScreen,
@@ -2111,7 +2114,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .zIndex(0f)
-                                    .background(Color(0xFF000000))
+                                    .background(mainCanvasColor)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
@@ -3542,6 +3545,7 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                         if (activeScreen != "permissions") {
                             val pageOverviewMode = com.jarvisai.assistant.ui.settings.rememberPageOverviewMode()
                             val overviewPillScale by authPrefs.overviewPillScale.collectAsStateWithLifecycle()
+                            val floatingSwitcherScale by authPrefs.floatingSwitcherScale.collectAsStateWithLifecycle()
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -3560,7 +3564,8 @@ fun JarvisApp(viewModel: JarvisViewModel) {
                                         previousActiveScreen = activeScreen
                                         activeScreen = target
                                     },
-                                    tapOpensOverview = (pageOverviewMode == "SWITCHER"),
+                                    pillScale = floatingSwitcherScale,
+                                    tapOpensOverview = false,
                                     onOpenOverview = { showPageOverview = true }
                                 )
                                 if (pageOverviewMode == "OWN_PILL") {

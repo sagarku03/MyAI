@@ -690,7 +690,7 @@ class AuthPreferences private constructor(context: Context) {
 
     private val _pageOverviewMode by lazy { MutableStateFlow(getPageOverviewModeSync()) }
     val pageOverviewMode: StateFlow<String> get() = _pageOverviewMode.asStateFlow()
-    fun getPageOverviewModeSync(): String = prefs.getString("page_overview_mode", "SWITCHER") ?: "SWITCHER"
+    fun getPageOverviewModeSync(): String = prefs.getString("page_overview_mode", "OFF") ?: "OFF"
     fun savePageOverviewMode(mode: String) {
         prefs.edit().putString("page_overview_mode", mode).apply()
         _pageOverviewMode.value = mode

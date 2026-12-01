@@ -317,10 +317,86 @@ abstract class TermuxAmAssetTask : DefaultTask() {
     }
 }
 
+object BridgeToolFinder {
+    fun find(name: String, extraPaths: List<String> = emptyList()): String? {
+        val pathDirs = System.getenv("PATH").orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }
+        val candidates = pathDirs.map { File(it, name) } + extraPaths.map { File(it) }
+        return candidates.firstOrNull { it.isFile && it.canExecute() }?.absolutePath
+    }
+}
+
+abstract class GoBuildBridgeTask : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sourceFiles: ConfigurableFileCollection
+
+    @get:Input
+    abstract val workingDirPath: Property<String>
+
+    @get:Input
+    abstract val targetOs: Property<String>
+
+    @get:Input
+    abstract val targetArch: Property<String>
+
+    @get:Input
+    abstract val buildFlags: ListProperty<String>
+
+    @get:Input
+    abstract val buildTarget: Property<String>
+
+    @get:Input
+    abstract val outputFileName: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun compile() {
+        val outDir = outputDir.get().asFile
+        outDir.mkdirs()
+        val outFile = File(outDir, outputFileName.get())
+        val goBin = BridgeToolFinder.find(
+            "go",
+            listOf(
+                "/usr/local/go/bin/go",
+                "/usr/bin/go",
+                "/opt/homebrew/bin/go",
+                "${System.getProperty("user.home")}/go/bin/go"
+            )
+        )
+        if (goBin == null) {
+            if (outFile.exists()) outFile.delete()
+            logger.warn("Skipping $name: 'go' toolchain not found in PATH; ${outputFileName.get()} will be omitted from this build.")
+            return
+        }
+        val cmd = mutableListOf(goBin, "build")
+        cmd.addAll(buildFlags.get())
+        cmd.add("-o")
+        cmd.add(outFile.absolutePath)
+        cmd.add(buildTarget.get())
+        val pb = ProcessBuilder(cmd)
+            .directory(File(workingDirPath.get()))
+            .redirectErrorStream(true)
+        pb.environment()["GOOS"] = targetOs.get()
+        pb.environment()["GOARCH"] = targetArch.get()
+        pb.environment()["CGO_ENABLED"] = "0"
+        val proc = pb.start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val code = proc.waitFor()
+        if (code != 0) {
+            throw GradleException("$name failed (exit $code):\n$output")
+        }
+    }
+}
+
 abstract class XzBridgeAssetTask : DefaultTask() {
-    @get:InputFile
-    @get:PathSensitive(PathSensitivity.NONE)
-    abstract val rawBridge: RegularFileProperty
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val rawBridgeDir: DirectoryProperty
+
+    @get:Input
+    abstract val rawFileName: Property<String>
 
     @get:Input
     abstract val assetFileName: Property<String>
@@ -333,12 +409,22 @@ abstract class XzBridgeAssetTask : DefaultTask() {
         val bin = outputDir.get().asFile.resolve("bin")
         bin.deleteRecursively()
         bin.mkdirs()
+        val rawFile = File(rawBridgeDir.get().asFile, rawFileName.get())
+        if (!rawFile.isFile || rawFile.length() == 0L) {
+            logger.warn("Skipping $name: ${rawFile.name} not built (Go toolchain unavailable).")
+            return
+        }
+        val xzBin = BridgeToolFinder.find("xz", listOf("/usr/bin/xz", "/usr/local/bin/xz", "/opt/homebrew/bin/xz"))
+        if (xzBin == null) {
+            logger.warn("Skipping $name: 'xz' binary not found in PATH.")
+            return
+        }
         val out = File(bin, assetFileName.get())
-        val xz = ProcessBuilder("xz", "-6", "-T1", "-c", rawBridge.get().asFile.absolutePath)
+        val xz = ProcessBuilder(xzBin, "-6", "-T1", "-c", rawFile.absolutePath)
             .redirectOutput(out)
             .redirectError(ProcessBuilder.Redirect.INHERIT)
             .start()
-        if (xz.waitFor() != 0) throw GradleException("xz failed to compress ${rawBridge.get().asFile}")
+        if (xz.waitFor() != 0) throw GradleException("xz failed to compress $rawFile")
     }
 }
 
@@ -348,56 +434,55 @@ val syncBridgeVersion by tasks.registering(Copy::class) {
 }
 tasks.matching { it.name == "preBuild" }.configureEach { dependsOn(syncBridgeVersion) }
 
-val agyIdeBridgeRaw = layout.buildDirectory.file("intermediates/agyIdeBridge/agy_ide_bridge")
-val buildAgyIdeBridge = tasks.register<Exec>("buildAgyIdeBridge") {
+val agyIdeBridgeOutDir = layout.buildDirectory.dir("intermediates/agyIdeBridgeAndroid")
+val buildAgyIdeBridge = tasks.register<GoBuildBridgeTask>("buildAgyIdeBridge") {
     dependsOn(syncBridgeVersion)
     val bridgeSourceDir = rootProject.file("agy_ide_bridge")
-    val rawFile = agyIdeBridgeRaw.get().asFile
-    inputs.files(fileTree(bridgeSourceDir) { exclude("bin/**") })
-    outputs.file(rawFile)
-    doFirst { rawFile.parentFile.mkdirs() }
-    workingDir = bridgeSourceDir
-    environment("GOOS", "android")
-    environment("GOARCH", "arm64")
-    environment("CGO_ENABLED", "0")
-    commandLine("go", "build", "-ldflags=-s -w", "-o", rawFile.absolutePath, "main.go")
+    sourceFiles.from(fileTree(bridgeSourceDir) { exclude("bin/**") })
+    workingDirPath.set(bridgeSourceDir.absolutePath)
+    targetOs.set("android")
+    targetArch.set("arm64")
+    buildFlags.set(listOf("-ldflags=-s -w"))
+    buildTarget.set("main.go")
+    outputFileName.set("agy_ide_bridge")
+    outputDir.set(agyIdeBridgeOutDir)
 }
 
-val agyIdeBridgeLinuxRaw = layout.buildDirectory.file("intermediates/agyIdeBridge/agy_ide_bridge_linux")
-val buildAgyIdeBridgeLinux = tasks.register<Exec>("buildAgyIdeBridgeLinux") {
+val agyIdeBridgeLinuxOutDir = layout.buildDirectory.dir("intermediates/agyIdeBridgeLinux")
+val buildAgyIdeBridgeLinux = tasks.register<GoBuildBridgeTask>("buildAgyIdeBridgeLinux") {
     dependsOn(syncBridgeVersion)
     val bridgeSourceDir = rootProject.file("agy_ide_bridge")
-    val rawFile = agyIdeBridgeLinuxRaw.get().asFile
-    inputs.files(fileTree(bridgeSourceDir) { exclude("bin/**") })
-    outputs.file(rawFile)
-    doFirst { rawFile.parentFile.mkdirs() }
-    workingDir = bridgeSourceDir
-    environment("GOOS", "linux")
-    environment("GOARCH", "arm64")
-    environment("CGO_ENABLED", "0")
-    commandLine("go", "build", "-ldflags=-s -w", "-o", rawFile.absolutePath, "main.go")
+    sourceFiles.from(fileTree(bridgeSourceDir) { exclude("bin/**") })
+    workingDirPath.set(bridgeSourceDir.absolutePath)
+    targetOs.set("linux")
+    targetArch.set("arm64")
+    buildFlags.set(listOf("-ldflags=-s -w"))
+    buildTarget.set("main.go")
+    outputFileName.set("agy_ide_bridge_linux")
+    outputDir.set(agyIdeBridgeLinuxOutDir)
 }
 
 val netcapVerForTask = Regex(""""version"\s*:\s*"([^"]+)"""").find(
     rootProject.file("netcap/release.json").takeIf { it.exists() }?.readText().orEmpty()
 )?.groupValues?.getOrNull(1) ?: "1.0.0"
 
-val netcapRaw = layout.buildDirectory.file("intermediates/netcap/netcap")
-val buildNetcap = tasks.register<Exec>("buildNetcap") {
+val netcapOutDir = layout.buildDirectory.dir("intermediates/netcap")
+val buildNetcap = tasks.register<GoBuildBridgeTask>("buildNetcap") {
     val sourceDir = rootProject.file("netcap")
-    val rawFile = netcapRaw.get().asFile
-    inputs.files(fileTree(sourceDir) { exclude("bin/**", "testapp/**") })
-    outputs.file(rawFile)
-    doFirst { rawFile.parentFile.mkdirs() }
-    workingDir = sourceDir
-    environment("GOOS", "android")
-    environment("GOARCH", "arm64")
-    environment("CGO_ENABLED", "0")
-    commandLine(
-        "go", "build", "-trimpath", "-buildvcs=false",
-        "-ldflags=-s -w -X antigem/netcap/cli.Version=$netcapVerForTask-local",
-        "-o", rawFile.absolutePath, "./cmd/netcap"
+    sourceFiles.from(fileTree(sourceDir) { exclude("bin/**", "testapp/**") })
+    workingDirPath.set(sourceDir.absolutePath)
+    targetOs.set("android")
+    targetArch.set("arm64")
+    buildFlags.set(
+        listOf(
+            "-trimpath",
+            "-buildvcs=false",
+            "-ldflags=-s -w -X antigem/netcap/cli.Version=$netcapVerForTask-local"
+        )
     )
+    buildTarget.set("./cmd/netcap")
+    outputFileName.set("netcap")
+    outputDir.set(netcapOutDir)
 }
 
 object StrictI18nJson {
@@ -674,21 +759,24 @@ androidComponents {
 
         val androidBridgeTask = tasks.register<XzBridgeAssetTask>("androidBridgeAsset$capName") {
             dependsOn(buildAgyIdeBridge)
-            rawBridge.set(agyIdeBridgeRaw)
+            rawBridgeDir.set(agyIdeBridgeOutDir)
+            rawFileName.set("agy_ide_bridge")
             assetFileName.set("agy_ide_bridge.xz")
         }
         variant.sources.assets?.addGeneratedSourceDirectory(androidBridgeTask, XzBridgeAssetTask::outputDir)
 
         val linuxBridgeTask = tasks.register<XzBridgeAssetTask>("linuxBridgeAsset$capName") {
             dependsOn(buildAgyIdeBridgeLinux)
-            rawBridge.set(agyIdeBridgeLinuxRaw)
+            rawBridgeDir.set(agyIdeBridgeLinuxOutDir)
+            rawFileName.set("agy_ide_bridge_linux")
             assetFileName.set("agy_ide_bridge_linux.xz")
         }
         variant.sources.assets?.addGeneratedSourceDirectory(linuxBridgeTask, XzBridgeAssetTask::outputDir)
 
         val netcapAssetTask = tasks.register<XzBridgeAssetTask>("netcapAsset$capName") {
             dependsOn(buildNetcap)
-            rawBridge.set(netcapRaw)
+            rawBridgeDir.set(netcapOutDir)
+            rawFileName.set("netcap")
             assetFileName.set("netcap.xz")
         }
         variant.sources.assets?.addGeneratedSourceDirectory(netcapAssetTask, XzBridgeAssetTask::outputDir)
