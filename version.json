@@ -1,13 +1,11 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.234",
-  "version_code": 40234,
-  "tag_name": "v4.0.234",
+  "version_name": "4.0.235",
+  "version_code": 40235,
+  "tag_name": "v4.0.235",
   "channel": "stable",
   "changelog": [
-    "Restore AuthPreferences.kt with SWITCHER page overview default",
-    "Fix page overview default to SWITCHER",
-    "feat: add Go bridge build task and update UI styling"
+    "refactor: implement stealth browser hardening"
   ]
 }
