@@ -1,11 +1,12 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.236",
-  "version_code": 40236,
-  "tag_name": "v4.0.236",
+  "version_name": "4.0.237",
+  "version_code": 40237,
+  "tag_name": "v4.0.237",
   "channel": "stable",
   "changelog": [
+    "test: update tool registry count assertions for expanded agent tools",
     "feat(coding): expand agent orchestration tools"
   ]
 }
