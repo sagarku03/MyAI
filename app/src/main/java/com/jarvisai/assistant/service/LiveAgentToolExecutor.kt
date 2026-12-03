@@ -231,16 +231,28 @@ class LiveAgentToolExecutor(
                 ToolRegistry.TOOL_QUERY_OLLAMA_LOCAL_LLM, "ollama_llm", "local_ollama" -> executeQueryOllamaLocalLlmTool(callId, safeArgs)
                 ToolRegistry.TOOL_EXECUTE_PRIVATE_AGENT_OPERATOR, "private_agent_operator", "verified_operator" -> executePrivateAgentOperatorTool(callId, safeArgs)
                 JarvisCodingToolsProvider.TOOL_DELEGATE_TO_CODING_AGENT,
+                JarvisCodingToolsProvider.TOOL_CHECK_ACTIVE_AGENT_STATUS,
+                JarvisCodingToolsProvider.TOOL_STOP_ACTIVE_AGENT_TASK,
                 JarvisCodingToolsProvider.TOOL_EXECUTE_TERMINAL_COMMAND,
                 JarvisCodingToolsProvider.TOOL_GET_ACTIVE_CODE_EDITOR_CONTENT,
-                JarvisCodingToolsProvider.TOOL_INSPECT_GIT_STATUS -> {
-                    JarvisCodingToolsProvider.handleCodingToolCall(context, cleanName, callId, safeArgs)
+                JarvisCodingToolsProvider.TOOL_INSPECT_GIT_STATUS,
+                "delegate_to_agent",
+                "send_to_agent",
+                "check_agent_status",
+                "stop_agent_task" -> {
+                    val canonicalToolName = when (cleanName) {
+                        "delegate_to_agent", "send_to_agent" -> JarvisCodingToolsProvider.TOOL_DELEGATE_TO_CODING_AGENT
+                        "check_agent_status" -> JarvisCodingToolsProvider.TOOL_CHECK_ACTIVE_AGENT_STATUS
+                        "stop_agent_task" -> JarvisCodingToolsProvider.TOOL_STOP_ACTIVE_AGENT_TASK
+                        else -> cleanName
+                    }
+                    JarvisCodingToolsProvider.handleCodingToolCall(context, canonicalToolName, callId, safeArgs)
                         ?: buildErrorOutcome(
                             callId = callId,
-                            toolName = cleanName,
+                            toolName = canonicalToolName,
                             errorCode = "CODING_TOOL_ERROR",
-                            message = "Failed to execute coding tool '$cleanName'.",
-                            spokenHinglishSummary = "Coding tool ($cleanName) execute nahi ho paya."
+                            message = "Failed to execute coding tool '$canonicalToolName'.",
+                            spokenHinglishSummary = "Agent tool ($canonicalToolName) execute nahi ho paya."
                         )
                 }
                 else -> buildErrorOutcome(
@@ -4349,7 +4361,10 @@ class LiveAgentToolExecutor(
             ToolRegistry.TOOL_WAIT_FOR_SCREEN_TEXT,
             TOOL_GET_SCREEN_CONTEXT,
             TOOL_READ_SCREEN_TEXT,
-            TOOL_GET_SYSTEM_TELEMETRY
+            TOOL_GET_SYSTEM_TELEMETRY,
+            JarvisCodingToolsProvider.TOOL_CHECK_ACTIVE_AGENT_STATUS,
+            JarvisCodingToolsProvider.TOOL_GET_ACTIVE_CODE_EDITOR_CONTENT,
+            JarvisCodingToolsProvider.TOOL_INSPECT_GIT_STATUS
         )
 
         private val DISCOVERABLE_TOOLS_CATALOG: List<DiscoverableToolSpec> = listOf(
@@ -5037,7 +5052,10 @@ class LiveAgentToolExecutor(
                         }
                         put("name", outcome.toolName)
                         put("response", outcome.responseJson)
-                        if (includeScheduling && outcome.toolName == ToolRegistry.TOOL_EXECUTE_SCREEN_OPERATOR_GOAL) {
+                        if (includeScheduling &&
+                            (outcome.toolName == ToolRegistry.TOOL_EXECUTE_SCREEN_OPERATOR_GOAL ||
+                                outcome.toolName == JarvisCodingToolsProvider.TOOL_DELEGATE_TO_CODING_AGENT)
+                        ) {
                             put(
                                 "scheduling",
                                 if (outcome.executed || outcome.status == "STARTED" || outcome.status == "ALREADY_IN_PROGRESS") {

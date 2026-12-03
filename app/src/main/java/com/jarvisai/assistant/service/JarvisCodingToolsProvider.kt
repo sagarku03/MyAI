@@ -22,17 +22,29 @@ import java.util.zip.ZipInputStream
 object JarvisCodingToolsProvider {
 
     const val TOOL_DELEGATE_TO_CODING_AGENT = "delegate_to_coding_agent"
+    const val TOOL_CHECK_ACTIVE_AGENT_STATUS = "check_active_agent_status"
+    const val TOOL_STOP_ACTIVE_AGENT_TASK = "stop_active_agent_task"
     const val TOOL_EXECUTE_TERMINAL_COMMAND = "execute_terminal_command"
     const val TOOL_GET_ACTIVE_CODE_EDITOR_CONTENT = "get_active_code_editor_content"
     const val TOOL_INSPECT_GIT_STATUS = "inspect_git_status"
 
     /**
-     * Hook registered by JarvisViewModel so Live Voice coding requests open a fresh
-     * Antigravity chat session inside the app, generate code directly via Antigravity,
-     * announce completion in Live Voice, and open the generated file in Sora IDE.
+     * Hook registered by JarvisViewModel so Live Voice agent requests route directly into the
+     * active in-app Agent session (Antigravity, Claude Code, Codex, OpenCode, or Browser MCP Agent),
+     * stream live progress/tool updates back into Gemini Live Voice, announce completion in voice,
+     * and open any generated files in Sora IDE.
      */
     @Volatile
     var onDispatchToAntigravityChat: ((taskPrompt: String, projectPath: String) -> Unit)? = null
+
+    @Volatile
+    var onDispatchToActiveAgent: ((taskPrompt: String, projectPath: String, agentType: String) -> Unit)? = null
+
+    @Volatile
+    var onCheckActiveAgentStatus: (() -> JSONObject)? = null
+
+    @Volatile
+    var onStopActiveAgentTask: ((reason: String) -> String)? = null
 
     private val downloadHttpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -44,24 +56,27 @@ object JarvisCodingToolsProvider {
     }
 
     /**
-     * Returns Live Function Declarations schema for coding & workspace operations.
+     * Returns Live Function Declarations schema for coding, browser MCP, & workspace agent operations.
      */
-    fun getCodingToolDeclarations(): JSONArray {
+    fun getCodingToolDeclarations(includeNonBlockingBehavior: Boolean = true): JSONArray {
         val toolsArray = JSONArray()
 
-        // Tool 1: delegate_to_coding_agent -> Routes to In-App Antigravity Agent
+        // Tool 1: delegate_to_coding_agent -> Universal Agent Handoff (Antigravity / Claude / Codex / OpenCode / Browser MCP)
         toolsArray.put(JSONObject().apply {
             put("name", TOOL_DELEGATE_TO_CODING_AGENT)
             put(
                 "description",
-                "Dispatches ANY coding, web page (HTML/CSS/JS), app building, script creation, or bug-fixing task directly to the in-app Antigravity AI Agent. Creates a fresh Antigravity chat message, writes generated files to the local workspace, announces in voice when ready, and opens the file/IDE screen. NEVER use Accessibility or screen automation for coding."
+                "Dispatches ANY task that requires the in-app AI Agent (coding, HTML/CSS/JS web pages, app building, script creation, file editing, multi-step research, complex reasoning, or in-app Browser MCP web automation) directly to the active Agent session (Antigravity, Claude Code, Codex, OpenCode, or Browser Agent). Syncs the task with the chat session in real time and streams live agent progress and final completion back to your voice session."
             )
+            if (includeNonBlockingBehavior) {
+                put("behavior", "NON_BLOCKING")
+            }
             put("parameters", JSONObject().apply {
                 put("type", "OBJECT")
                 put("properties", JSONObject().apply {
                     put("task_prompt", JSONObject().apply {
                         put("type", "STRING")
-                        put("description", "Clear, complete coding instruction (e.g. 'Create a vibrant interactive Diwali festival HTML page with animated diyas and fireworks').")
+                        put("description", "Clear, complete task instruction or follow-up message for the agent (e.g. 'Create a vibrant interactive Diwali festival HTML page', 'Open the in-app browser and research the latest React 19 docs', 'Fix the bug in MainActivity').")
                     })
                     put("project_path", JSONObject().apply {
                         put("type", "STRING")
@@ -69,7 +84,7 @@ object JarvisCodingToolsProvider {
                     })
                     put("agent_type", JSONObject().apply {
                         put("type", "STRING")
-                        put("description", "Use 'antigravity' (default in-app Antigravity Agent) or 'opencode'.")
+                        put("description", "Target agent: 'auto' (uses user's currently selected active agent), 'antigravity', 'claude', 'codex', 'opencode', or 'browser'.")
                     })
                 })
                 put("required", JSONArray().apply {
@@ -78,7 +93,38 @@ object JarvisCodingToolsProvider {
             })
         })
 
-        // Tool 2: execute_terminal_command -> Executes local shell commands or directly clones GitHub repos
+        // Tool 2: check_active_agent_status -> Queries real-time progress of the active delegated agent task
+        toolsArray.put(JSONObject().apply {
+            put("name", TOOL_CHECK_ACTIVE_AGENT_STATUS)
+            put(
+                "description",
+                "Checks the real-time status, active tool calls, current step, and partial output of the currently running or most recent delegated Agent task (Antigravity, Claude Code, Codex, OpenCode, or Browser Agent). Call this whenever the user asks 'kahan tak pahucha?', 'agent kya kar raha hai?', 'hua kya?', or 'status batao'."
+            )
+            put("parameters", JSONObject().apply {
+                put("type", "OBJECT")
+                put("properties", JSONObject())
+            })
+        })
+
+        // Tool 3: stop_active_agent_task -> Cancels or halts the currently running delegated agent task
+        toolsArray.put(JSONObject().apply {
+            put("name", TOOL_STOP_ACTIVE_AGENT_TASK)
+            put(
+                "description",
+                "Immediately stops and cancels any currently running delegated Agent task (Antigravity cascade, Claude Code, Codex, OpenCode, or Browser MCP automation) when the user asks to stop or cancel the agent's work."
+            )
+            put("parameters", JSONObject().apply {
+                put("type", "OBJECT")
+                put("properties", JSONObject().apply {
+                    put("reason", JSONObject().apply {
+                        put("type", "STRING")
+                        put("description", "Reason for stopping the active agent task.")
+                    })
+                })
+            })
+        })
+
+        // Tool 4: execute_terminal_command -> Executes local shell commands or directly clones GitHub repos
         toolsArray.put(JSONObject().apply {
             put("name", TOOL_EXECUTE_TERMINAL_COMMAND)
             put(
@@ -107,7 +153,7 @@ object JarvisCodingToolsProvider {
             })
         })
 
-        // Tool 3: get_active_code_editor_content
+        // Tool 5: get_active_code_editor_content
         toolsArray.put(JSONObject().apply {
             put("name", TOOL_GET_ACTIVE_CODE_EDITOR_CONTENT)
             put("description", "Returns the file path, title, dirty state, and source code currently open in the embedded Sora Code Editor IDE.")
@@ -117,7 +163,7 @@ object JarvisCodingToolsProvider {
             })
         })
 
-        // Tool 4: inspect_git_status
+        // Tool 6: inspect_git_status
         toolsArray.put(JSONObject().apply {
             put("name", TOOL_INSPECT_GIT_STATUS)
             put("description", "Inspects current git branches, modified files, uncommitted changes, and recent commit history.")
@@ -139,7 +185,7 @@ object JarvisCodingToolsProvider {
     }
 
     /**
-     * Executes the coding tool call and produces verified ToolExecutionOutcome.
+     * Executes the coding / agent sync tool call and produces verified ToolExecutionOutcome.
      */
     suspend fun handleCodingToolCall(
         context: Context,
@@ -153,20 +199,13 @@ object JarvisCodingToolsProvider {
 
         return when (functionName) {
             TOOL_DELEGATE_TO_CODING_AGENT -> {
-                val prompt = args.optString("task_prompt", args.optString("task", "")).trim()
+                val prompt = args.optString("task_prompt", args.optString("task", args.optString("goal", ""))).trim()
                 val rawPath = args.optString("project_path", args.optString("repo_path", "")).trim()
+                val activeEditorDir = ActiveCodeEditorRegistry.currentProjectPath?.takeIf { it.isNotBlank() }
                 val path = LocalEnvironmentManager
-                    .resolveWritableWorkingDir(context, rawPath.ifBlank { defaultProjects }).absolutePath
+                    .resolveWritableWorkingDir(context, rawPath.ifBlank { activeEditorDir ?: defaultProjects }).absolutePath
 
-                // Prefer Antigravity Agent always unless user explicitly has opencode binary
-                val requestedType = args.optString("agent_type", args.optString("model_provider", "antigravity")).trim()
-                val agentType = if (requestedType.equals("opencode", ignoreCase = true) &&
-                    LocalEnvironmentManager.findCliBinary(context, "opencode") != null
-                ) {
-                    "opencode"
-                } else {
-                    "antigravity"
-                }
+                val requestedType = args.optString("agent_type", args.optString("model_provider", "auto")).trim().lowercase()
 
                 if (prompt.isBlank()) {
                     return ToolExecutionOutcome(
@@ -175,44 +214,123 @@ object JarvisCodingToolsProvider {
                         executed = false,
                         status = "ERROR",
                         errorCode = "MISSING_PROMPT",
-                        message = "Coding task description missing.",
-                        spokenHinglishSummary = "Sir, coding ke liye kya banana hai wo clear nahi mila.",
+                        message = "Agent task description missing.",
+                        spokenHinglishSummary = "Sir, agent ko kya task dena hai wo clear nahi mila.",
                         responseJson = JSONObject().put("error", "MISSING_PROMPT")
                     )
                 }
 
+                val activeAgentDispatcher = onDispatchToActiveAgent
                 val chatDispatcher = onDispatchToAntigravityChat
-                if (agentType == "antigravity" && chatDispatcher != null) {
+                if (activeAgentDispatcher != null) {
+                    activeAgentDispatcher.invoke(prompt, path, requestedType)
+                    ToolExecutionOutcome(
+                        callId = callId,
+                        toolName = functionName,
+                        executed = true,
+                        status = "STARTED",
+                        message = "PENDING (IN PROGRESS): Dispatched '$prompt' to in-app Agent ($requestedType) in $path. You will receive live [BACKGROUND AGENT PROGRESS] and [BACKGROUND AGENT COMPLETED] updates automatically.",
+                        spokenHinglishSummary = "Maine ye task aapke active agent ko de diya hai. Agent ne kaam shuru kar diya hai, jaise hi complete hoga main aapko update dunga.",
+                        responseJson = JSONObject().apply {
+                            put("agent_type", requestedType)
+                            put("status", "STARTED")
+                            put("started", true)
+                            put("completed", false)
+                            put("still_running", true)
+                            put("workspace", path)
+                            put("task_prompt", prompt)
+                            put("message", "Agent task is now running in the background and synced with chat. Wait for [BACKGROUND AGENT COMPLETED] before claiming final completion.")
+                        }
+                    )
+                } else if (chatDispatcher != null) {
                     chatDispatcher.invoke(prompt, path)
                     ToolExecutionOutcome(
                         callId = callId,
                         toolName = functionName,
                         executed = true,
-                        status = "SUCCESS",
-                        message = "Dispatched '$prompt' to in-app Antigravity Agent (New Chat + IDE) in $path",
-                        spokenHinglishSummary = "Maine Antigravity agent ko naye chat mein ye coding task de diya hai. Jaise hi code ready hoga main aapko bata dunga aur IDE/file open kar dunga.",
+                        status = "STARTED",
+                        message = "PENDING (IN PROGRESS): Dispatched '$prompt' to in-app Antigravity Agent in $path",
+                        spokenHinglishSummary = "Maine Antigravity agent ko chat mein ye task de diya hai. Jaise hi kaam pura hoga main aapko bata dunga.",
                         responseJson = JSONObject().apply {
                             put("agent_type", "antigravity")
-                            put("status", "DISPATCHED_TO_ANTIGRAVITY_CHAT")
+                            put("status", "STARTED")
+                            put("started", true)
+                            put("completed", false)
+                            put("still_running", true)
                             put("workspace", path)
                         }
                     )
                 } else {
-                    val task = orchestrator.delegateCodingTask(prompt, path, agentType)
+                    val task = orchestrator.delegateCodingTask(prompt, path, requestedType.ifBlank { "antigravity" })
                     ToolExecutionOutcome(
                         callId = callId,
                         toolName = functionName,
                         executed = true,
-                        status = "SUCCESS",
-                        message = "Dispatched task ${task.id} to $agentType in $path",
-                        spokenHinglishSummary = "Maine Antigravity coding engine par task start kar diya hai. Ready hote hi file workspace aur IDE mein open ho jayegi.",
+                        status = "STARTED",
+                        message = "Dispatched task ${task.id} to $requestedType in $path",
+                        spokenHinglishSummary = "Maine agent engine par task start kar diya hai. Ready hote hi main aapko update dunga.",
                         responseJson = JSONObject().apply {
                             put("task_id", task.id)
-                            put("agent_type", agentType)
-                            put("status", "RUNNING")
+                            put("agent_type", requestedType)
+                            put("status", "STARTED")
+                            put("started", true)
+                            put("completed", false)
                         }
                     )
                 }
+            }
+
+            TOOL_CHECK_ACTIVE_AGENT_STATUS -> {
+                val statusJson = onCheckActiveAgentStatus?.invoke() ?: run {
+                    val activeTask = com.jarvisai.assistant.agent.AgentOrchestrator.tasks.value.firstOrNull()
+                    JSONObject().apply {
+                        if (activeTask != null) {
+                            put("is_running", activeTask.status == com.jarvisai.assistant.agent.AgentTaskStatus.RUNNING)
+                            put("status", activeTask.status.name)
+                            put("agent_type", activeTask.agentType)
+                            put("task_prompt", activeTask.prompt)
+                            put("active_tool", activeTask.activeTool)
+                            put("progress_step", "${activeTask.progressStep}/${activeTask.totalSteps}")
+                            put("summary", activeTask.outputSummary.take(600))
+                        } else {
+                            put("is_running", false)
+                            put("status", "IDLE")
+                            put("summary", "Abhi koi background agent task nahi chal raha hai.")
+                        }
+                    }
+                }
+                val isRunning = statusJson.optBoolean("is_running", false)
+                val summary = statusJson.optString("spoken_summary").ifBlank {
+                    statusJson.optString("summary", if (isRunning) "Agent abhi task par kaam kar raha hai." else "Abhi koi agent task active nahi hai.")
+                }
+                ToolExecutionOutcome(
+                    callId = callId,
+                    toolName = functionName,
+                    executed = true,
+                    status = "SUCCESS",
+                    message = summary,
+                    spokenHinglishSummary = summary,
+                    responseJson = statusJson
+                )
+            }
+
+            TOOL_STOP_ACTIVE_AGENT_TASK -> {
+                val reason = args.optString("reason", "Stopped by user via Live Voice").trim()
+                val stopSummary = onStopActiveAgentTask?.invoke(reason)
+                    ?: "Active agent task ko rok diya gaya hai."
+                ToolExecutionOutcome(
+                    callId = callId,
+                    toolName = functionName,
+                    executed = true,
+                    status = "SUCCESS",
+                    message = stopSummary,
+                    spokenHinglishSummary = stopSummary,
+                    responseJson = JSONObject().apply {
+                        put("status", "STOPPED")
+                        put("reason", reason)
+                        put("message", stopSummary)
+                    }
+                )
             }
 
             TOOL_EXECUTE_TERMINAL_COMMAND -> {

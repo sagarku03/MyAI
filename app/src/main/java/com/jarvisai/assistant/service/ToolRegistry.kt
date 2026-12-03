@@ -511,7 +511,7 @@ object ToolRegistry {
                 }
             )
         }
-        val codingTools = JarvisCodingToolsProvider.getCodingToolDeclarations()
+        val codingTools = JarvisCodingToolsProvider.getCodingToolDeclarations(includeNonBlockingBehavior)
         for (i in 0 until codingTools.length()) {
             array.put(codingTools.getJSONObject(i))
         }

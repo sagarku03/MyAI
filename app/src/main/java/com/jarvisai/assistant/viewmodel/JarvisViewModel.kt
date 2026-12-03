@@ -1187,7 +1187,16 @@ class JarvisViewModel(
             }
         }
         com.jarvisai.assistant.service.JarvisCodingToolsProvider.onDispatchToAntigravityChat = { taskPrompt, workingDir ->
-            dispatchCodingTaskFromLiveVoiceToAntigravityChat(taskPrompt, workingDir)
+            dispatchTaskFromLiveVoiceToActiveAgent(taskPrompt, workingDir, "auto")
+        }
+        com.jarvisai.assistant.service.JarvisCodingToolsProvider.onDispatchToActiveAgent = { taskPrompt, workingDir, agentType ->
+            dispatchTaskFromLiveVoiceToActiveAgent(taskPrompt, workingDir, agentType)
+        }
+        com.jarvisai.assistant.service.JarvisCodingToolsProvider.onCheckActiveAgentStatus = {
+            checkActiveAgentStatusForLiveVoice()
+        }
+        com.jarvisai.assistant.service.JarvisCodingToolsProvider.onStopActiveAgentTask = { reason ->
+            stopActiveAgentTaskFromLiveVoice(reason)
         }
         liveVoiceManager.onToolExecutedListener = { outcome ->
             _phoneControlFeedback.value = ActionResult(
@@ -1495,7 +1504,9 @@ class JarvisViewModel(
                     listOf(
                         "html", "webpage", "web page", "website", "css", "javascript",
                         "page bana", "code likh", "coding", "script likh",
-                        "पेज बना", "कोड लिख", "कोडिंग", "वेबसाइट", "रेपो"
+                        "agent ko", "antigravity", "claude", "codex", "opencode",
+                        "browser mcp", "in-app browser", "workspace", "sora ide",
+                        "पेज बना", "कोड लिख", "कोडिंग", "वेबसाइट", "रेपो", "एजेंट"
                     ).any { lowerCmd.contains(it) }
                 if (!isCodingOrRepoCommand && liveVoiceManager.tryClaimTurnExecutionFromFallback(resolvedCommand)) {
                     try {
@@ -1711,44 +1722,274 @@ class JarvisViewModel(
      * saves any generated files into the writable workspace, announces readiness via Live Voice,
      * and requests IDE/screen open so the user immediately sees the generated work.
      */
+    @Volatile
+    private var activeLiveVoiceDelegatedTaskPrompt: String = ""
+
+    @Volatile
+    private var activeLiveVoiceDelegatedAgentLabel: String = ""
+
+    private var activeLiveVoiceAgentJob: kotlinx.coroutines.Job? = null
+
+    fun checkActiveAgentStatusForLiveVoice(): JSONObject {
+        val currentSessionId = _currentSessionId.value
+        val sessionState = currentSessionId?.let { _sessionLiveStates.value[it] }
+        val orchestratorTasks = com.jarvisai.assistant.agent.AgentOrchestrator.tasks.value
+        val runningOrchestratorTask = orchestratorTasks.firstOrNull {
+            it.status == com.jarvisai.assistant.agent.AgentTaskStatus.RUNNING ||
+                it.status == com.jarvisai.assistant.agent.AgentTaskStatus.QUEUED ||
+                it.status == com.jarvisai.assistant.agent.AgentTaskStatus.WAITING_FOR_APPROVAL
+        } ?: orchestratorTasks.firstOrNull()
+
+        val activeCliKind = com.jarvisai.assistant.data.agent.CodingAgentBackends.activeKind.value
+        val isCliStreaming = com.jarvisai.assistant.data.agent.CodingAgentBackends.isStreaming(activeCliKind)
+        val latestCliMsg = com.jarvisai.assistant.data.agent.CodingAgentBackends.store.messages.value.lastOrNull()
+
+        val isRunning = (activeLiveVoiceAgentJob?.isActive == true) ||
+            (sessionState?.isLoading == true) ||
+            _isChatLoading.value ||
+            (runningOrchestratorTask?.status == com.jarvisai.assistant.agent.AgentTaskStatus.RUNNING) ||
+            isCliStreaming
+
+        val runningTools = sessionState?.toolCalls?.takeIf { it.isNotEmpty() } ?: _currentTurnToolCalls.value
+        val activeTool = runningTools.lastOrNull {
+            it.status == com.jarvisai.assistant.model.ToolCallStatus.RUNNING
+        } ?: runningTools.lastOrNull()
+        val latestThought = sessionState?.thought?.takeIf { it.isNotBlank() } ?: _currentTurnThought.value
+        val partialReply = sessionState?.streamingPartial?.takeIf { it.isNotBlank() }
+            ?: _streamingPartialResponse.value
+            ?: latestCliMsg?.content?.takeIf { isCliStreaming }
+            ?: runningOrchestratorTask?.outputSummary
+
+        val agentLabel = activeLiveVoiceDelegatedAgentLabel.ifBlank {
+            runningOrchestratorTask?.agentType?.takeIf { it.isNotBlank() } ?: activeCliKind.name
+        }
+        val taskLabel = activeLiveVoiceDelegatedTaskPrompt.ifBlank {
+            runningOrchestratorTask?.prompt ?: "current task"
+        }
+
+        val statusCode = when {
+            isRunning -> "RUNNING"
+            runningOrchestratorTask?.status == com.jarvisai.assistant.agent.AgentTaskStatus.COMPLETED -> "COMPLETED"
+            runningOrchestratorTask?.status == com.jarvisai.assistant.agent.AgentTaskStatus.FAILED -> "FAILED"
+            else -> "IDLE"
+        }
+
+        val activeToolName = activeTool?.name?.takeIf { it.isNotBlank() }
+            ?: runningOrchestratorTask?.activeTool?.takeIf { it.isNotBlank() }
+        val spokenSummary = when {
+            isRunning && !activeToolName.isNullOrBlank() ->
+                "$agentLabel abhi '${taskLabel.take(45)}' par kaam kar raha hai aur abhi tool '$activeToolName' execute ho raha hai."
+            isRunning && !partialReply.isNullOrBlank() ->
+                "$agentLabel abhi '${taskLabel.take(45)}' par kaam kar raha hai. Latest output: ${partialReply.take(140)}"
+            isRunning ->
+                "$agentLabel abhi '${taskLabel.take(45)}' par active hai aur processing chal rahi hai."
+            statusCode == "COMPLETED" ->
+                "$agentLabel ne '${taskLabel.take(45)}' task complete kar liya hai. ${partialReply?.take(140).orEmpty()}"
+            else ->
+                "Abhi koi background agent task active nahi hai."
+        }
+
+        return JSONObject().apply {
+            put("status", statusCode)
+            put("is_running", isRunning)
+            put("agent_type", agentLabel)
+            put("task_prompt", taskLabel)
+            put("active_tool", activeToolName ?: "")
+            put("active_tool_command", activeTool?.command?.take(160) ?: "")
+            put(
+                "completed_tools_count",
+                runningTools.count {
+                    it.status != com.jarvisai.assistant.model.ToolCallStatus.RUNNING &&
+                        it.status != com.jarvisai.assistant.model.ToolCallStatus.PENDING_APPROVAL
+                }
+            )
+            put("thought", latestThought?.take(260) ?: "")
+            put("streaming_partial", partialReply?.take(350) ?: "")
+            put("spoken_summary", spokenSummary)
+            put("message", spokenSummary)
+        }
+    }
+
+    fun stopActiveAgentTaskFromLiveVoice(reason: String): String {
+        val hadRunning = checkActiveAgentStatusForLiveVoice().optBoolean("is_running", false)
+        activeLiveVoiceAgentJob?.cancel()
+        activeLiveVoiceAgentJob = null
+        stopChatGeneration()
+        com.jarvisai.assistant.data.agent.CodingAgentBackends.stopStreaming(com.jarvisai.assistant.domain.model.AgentKind.CLAUDE)
+        com.jarvisai.assistant.data.agent.CodingAgentBackends.stopStreaming(com.jarvisai.assistant.domain.model.AgentKind.CODEX)
+        com.jarvisai.assistant.data.agent.CodingAgentBackends.stopStreaming(com.jarvisai.assistant.domain.model.AgentKind.OPENCODE)
+        com.jarvisai.assistant.agent.AgentOrchestrator.tasks.value.forEach { task ->
+            if (task.status == com.jarvisai.assistant.agent.AgentTaskStatus.RUNNING ||
+                task.status == com.jarvisai.assistant.agent.AgentTaskStatus.QUEUED ||
+                task.status == com.jarvisai.assistant.agent.AgentTaskStatus.WAITING_FOR_APPROVAL
+            ) {
+                com.jarvisai.assistant.agent.AgentOrchestrator.dismissTask(task.id)
+            }
+        }
+        ConversationContextManager.setPendingTask("Agent task", "CANCELLED")
+        val summary = if (hadRunning) {
+            "Active agent task aur browser/coding automation ko turant rok diya gaya hai ($reason)."
+        } else {
+            "Koi active agent task nahi chal raha tha, sab clear hai."
+        }
+        liveVoiceManager.appendSystemNotice("⏹️ $summary")
+        return summary
+    }
+
     fun dispatchCodingTaskFromLiveVoiceToAntigravityChat(
         taskPrompt: String,
         workingDir: String
     ) {
+        dispatchTaskFromLiveVoiceToActiveAgent(taskPrompt, workingDir, "auto")
+    }
+
+    /**
+     * Dispatches any Live Voice task (coding, file/workspace ops, web research, Browser MCP automation,
+     * or multi-step agent tasks) directly to the user's active or requested in-app Agent
+     * (Antigravity Agent, Claude Code, Codex, OpenCode, or In-App Browser MCP), streaming live
+     * progress and final completion back into Gemini Live Voice so voice and agent stay 100% synced.
+     */
+    fun dispatchTaskFromLiveVoiceToActiveAgent(
+        taskPrompt: String,
+        workingDir: String,
+        requestedAgentType: String = "auto"
+    ) {
         val cleanPrompt = taskPrompt.trim()
         if (cleanPrompt.isEmpty()) return
 
-        viewModelScope.launch(Dispatchers.IO) {
+        activeLiveVoiceAgentJob?.cancel()
+        activeLiveVoiceAgentJob = viewModelScope.launch(Dispatchers.IO) {
             val settings = userSettings.value
             val resolvedDir = com.jarvisai.assistant.terminal.LocalEnvironmentManager
                 .resolveWritableWorkingDir(appContext, workingDir).absolutePath
 
-            ConversationContextManager.setPendingTask("Antigravity coding: $cleanPrompt", "IN_PROGRESS")
+            val reqLower = requestedAgentType.trim().lowercase()
+            val selectedKind = com.jarvisai.assistant.data.agent.CodingAgentBackends.activeKind.value
+            val targetKind = when (reqLower) {
+                "claude", "claude_code" -> com.jarvisai.assistant.domain.model.AgentKind.CLAUDE
+                "codex" -> com.jarvisai.assistant.domain.model.AgentKind.CODEX
+                "opencode" -> com.jarvisai.assistant.domain.model.AgentKind.OPENCODE
+                "antigravity", "agy", "browser" -> com.jarvisai.assistant.domain.model.AgentKind.AGY
+                else -> selectedKind
+            }
+            val isBrowserMcpTask = reqLower == "browser" || listOf(
+                "browser", "website khol", "web search", "login", "form fill",
+                "scrape", "url", "http://", "https://", "search kar"
+            ).any { cleanPrompt.lowercase().contains(it) }
+
+            val agentDisplayName = when (targetKind) {
+                com.jarvisai.assistant.domain.model.AgentKind.CLAUDE -> "Claude Code"
+                com.jarvisai.assistant.domain.model.AgentKind.CODEX -> "Codex"
+                com.jarvisai.assistant.domain.model.AgentKind.OPENCODE -> "OpenCode"
+                com.jarvisai.assistant.domain.model.AgentKind.AGY ->
+                    if (isBrowserMcpTask) "Antigravity + Browser MCP Agent" else "Antigravity Agent"
+            }
+
+            activeLiveVoiceDelegatedTaskPrompt = cleanPrompt
+            activeLiveVoiceDelegatedAgentLabel = agentDisplayName
+            ConversationContextManager.setPendingTask("$agentDisplayName: $cleanPrompt", "IN_PROGRESS")
+
             val targetSessionId = syncAllUnarchivedLiveTranscriptsToSession(_currentSessionId.value)
                 ?: _currentSessionId.value
                 ?: repository.createNewChatSession(
-                    title = "⚡ Antigravity: ${cleanPrompt.take(28)}",
+                    title = "⚡ ${agentDisplayName.take(14)}: ${cleanPrompt.take(28)}",
                     languageCode = settings.language.name,
                     folder = activeChatFolder.value.ifBlank { "General" }
                 ).also { _currentSessionId.value = it }
 
-            com.jarvisai.assistant.agent.AgentOrchestrator.clearAllTasks()
             phoneActionManager.agenticEngine.clearStepLogs()
 
             repository.insertMessage(
                 ChatMessageEntity(
                     sessionId = targetSessionId,
                     role = "user",
-                    content = "🖥️ [Live Voice -> Antigravity] $cleanPrompt"
+                    content = "🎙️ [Live Voice -> $agentDisplayName] $cleanPrompt"
                 )
             )
+
+            // Route 1: External CLI Coding Agent Backends (Claude Code / Codex / OpenCode) when selected
+            if (targetKind != com.jarvisai.assistant.domain.model.AgentKind.AGY) {
+                val cliAgentType = when (targetKind) {
+                    com.jarvisai.assistant.domain.model.AgentKind.CLAUDE -> "claude"
+                    com.jarvisai.assistant.domain.model.AgentKind.CODEX -> "codex"
+                    com.jarvisai.assistant.domain.model.AgentKind.OPENCODE -> "opencode"
+                    com.jarvisai.assistant.domain.model.AgentKind.AGY -> "antigravity"
+                }
+                val orchTask = com.jarvisai.assistant.agent.AgentOrchestrator.dispatchTask(
+                    prompt = cleanPrompt,
+                    workingDirectory = resolvedDir,
+                    agentType = cliAgentType
+                )
+                liveVoiceManager.appendSystemNotice("⚡ [$agentDisplayName] Task started: ${cleanPrompt.take(70)}")
+
+                var lastProgressPingMs = System.currentTimeMillis()
+                var lastPreviewSent = ""
+                val startWaitMs = System.currentTimeMillis()
+                while (System.currentTimeMillis() - startWaitMs < 240_000L) {
+                    kotlinx.coroutines.delay(1000L)
+                    val currentTask = com.jarvisai.assistant.agent.AgentOrchestrator.tasks.value
+                        .firstOrNull { it.id == orchTask.id } ?: break
+                    val preview = currentTask.outputSummary.trim()
+                    val now = System.currentTimeMillis()
+                    if (preview.isNotBlank() && preview != lastPreviewSent && (now - lastProgressPingMs) >= 5500L) {
+                        lastProgressPingMs = now
+                        lastPreviewSent = preview
+                        liveVoiceManager.appendSystemNotice("🔄 [$agentDisplayName]: ${preview.takeLast(140)}")
+                    }
+                    if (currentTask.status == com.jarvisai.assistant.agent.AgentTaskStatus.COMPLETED ||
+                        currentTask.status == com.jarvisai.assistant.agent.AgentTaskStatus.FAILED
+                    ) {
+                        val latestStoreText = com.jarvisai.assistant.data.agent.CodingAgentBackends.store.messages.value
+                            .lastOrNull { it.role == com.jarvisai.assistant.domain.model.MessageRole.ASSISTANT }
+                            ?.content.orEmpty()
+                        val finalCliText = when {
+                            latestStoreText.isNotBlank() -> latestStoreText
+                            currentTask.outputSummary.isNotBlank() -> currentTask.outputSummary
+                            else -> "$agentDisplayName task finished."
+                        }
+
+                        repository.insertMessage(
+                            ChatMessageEntity(
+                                sessionId = targetSessionId,
+                                role = "model",
+                                content = finalCliText,
+                                isError = currentTask.status == com.jarvisai.assistant.agent.AgentTaskStatus.FAILED,
+                                modelUsed = agentDisplayName
+                            )
+                        )
+                        ConversationContextManager.recordAssistantResponse(finalCliText)
+                        ConversationContextManager.setPendingTask("$agentDisplayName: $cleanPrompt", currentTask.status.name)
+
+                        val eventStatus = if (currentTask.status == com.jarvisai.assistant.agent.AgentTaskStatus.COMPLETED) {
+                            "COMPLETED"
+                        } else {
+                            "FINISHED_WITH_STATUS_${currentTask.status.name}"
+                        }
+                        val liveCompletionEvent = "[BACKGROUND AGENT $eventStatus for '$cleanPrompt']: AGENT='$agentDisplayName', RESULT_SUMMARY='${finalCliText.take(650)}'. Speak a natural, concise Hinglish update to the user summarizing what the agent completed."
+                        if (liveVoiceManager.isSessionActive.value) {
+                            liveVoiceManager.injectBackgroundAgentEventToLive(liveCompletionEvent)
+                        } else {
+                            liveVoiceManager.injectAssistantVoiceSpeech("$agentDisplayName ne aapka task complete kar liya hai.")
+                        }
+                        break
+                    }
+                }
+                return@launch
+            }
+
+            // Route 2: Primary Antigravity Agent + In-App Browser MCP + Workspace Tool Engine
             val unifiedHistory = repository.getMessagesForSessionOnce(targetSessionId)
 
-            _isChatLoading.value = true
             _chatAssistantStatus.value = AssistantStatus.THINKING
-            _streamingPartialResponse.value = "⚡ Antigravity Agent starting task in $resolvedDir..."
-            _currentTurnThought.value = null
-            _currentTurnToolCalls.value = emptyList()
+            updateSessionLiveState(targetSessionId) {
+                SessionLiveState(
+                    isLoading = true,
+                    streamingPartial = "⚡ $agentDisplayName starting task in $resolvedDir...",
+                    thought = null,
+                    toolCalls = emptyList(),
+                    userRequestedStop = false
+                )
+            }
 
             val execMode = settings.antigravityExecutionMode
             val (freshToken, freshProjectId) = ensureFreshAntigravityAuth(allowCloudCodeAssist = execMode.cloudCodePaEnabled)
@@ -1762,13 +2003,18 @@ class JarvisViewModel(
             var finalThoughtDurationMs = 0L
             var finalTools: List<com.jarvisai.assistant.model.ToolCall> = emptyList()
             var createdFilePath: String? = null
+            var lastVoiceToolProgressAtMs = 0L
+            var lastAnnouncedToolName = ""
 
             if (freshToken.isNotBlank() || execMode == com.jarvisai.assistant.model.AntigravityExecutionMode.CLI_ONLY) {
                 val systemDirective = buildString {
                     append(AntigravityApiService.DEFAULT_SYSTEM_INSTRUCTION)
-                    append("\nYou are executing a coding task dispatched from Live Voice inside the Agentra Android app.")
+                    append("\nYou are executing a live task dispatched from Gemini Live Voice inside the Agentra Android app.")
+                    append("\nYou are 100% synchronized with Live Voice: execute all required tools autonomously (workspace files, terminal commands, In-App Browser MCP tools `browser_mcp_tool`, sub-agents, or research).")
                     append("\nWritable project directory: $resolvedDir")
-                    append("\nALWAYS use `write_to_file` or `edit_file` to save complete, working source files inside `$resolvedDir` (never ask for Claude CLI), and call `open_file_in_ide` when finished. Keep your final summary concise in natural Hinglish.")
+                    append("\nFor coding/file tasks, ALWAYS use `write_to_file` or `edit_file` to save complete, working source files inside `$resolvedDir` and call `open_file_in_ide` when finished.")
+                    append("\nFor web/browser tasks, ALWAYS use `browser_mcp_tool` to control the in-app human-stealth browser directly.")
+                    append("\nKeep your final summary concise and informative in natural Hinglish so Live Voice can speak it clearly to the user.")
                     val mcpPrompt = runCatching {
                         com.jarvisai.assistant.mcp.McpServersManager.buildLiveMcpStatusPromptSection(appContext)
                     }.getOrDefault("")
@@ -1798,14 +2044,37 @@ class JarvisViewModel(
                     executionMode = execMode
                 ).collect { event ->
                     when (event) {
-                        is AntigravityStreamEvent.ThoughtChunk -> _currentTurnThought.value = event.thought
+                        is AntigravityStreamEvent.ThoughtChunk -> {
+                            updateSessionLiveState(targetSessionId) { state ->
+                                state.copy(thought = event.thought)
+                            }
+                        }
                         is AntigravityStreamEvent.ToolCallUpdate -> {
                             liveTools[event.toolCall.id] = event.toolCall
-                            _currentTurnToolCalls.value = liveTools.values.sortedBy { it.stepIndex }
+                            val sortedTools = liveTools.values.sortedBy { it.stepIndex }
+                            updateSessionLiveState(targetSessionId) { state ->
+                                state.copy(toolCalls = sortedTools)
+                            }
+                            val now = System.currentTimeMillis()
+                            val toolName = event.toolCall.name
+                            if (toolName.isNotBlank() &&
+                                toolName != "__assistant_text__" &&
+                                (toolName != lastAnnouncedToolName || (now - lastVoiceToolProgressAtMs) >= 4500L)
+                            ) {
+                                lastAnnouncedToolName = toolName
+                                lastVoiceToolProgressAtMs = now
+                                val cmdPreview = event.toolCall.command.take(70)
+                                liveVoiceManager.appendSystemNotice(
+                                    "⚙️ [$agentDisplayName] Running `$toolName`" +
+                                        if (cmdPreview.isNotBlank()) ": $cmdPreview" else ""
+                                )
+                            }
                         }
                         is AntigravityStreamEvent.TextChunk -> {
                             streamedTextAcc = event.text
-                            _streamingPartialResponse.value = streamedTextAcc
+                            updateSessionLiveState(targetSessionId) { state ->
+                                state.copy(streamingPartial = streamedTextAcc)
+                            }
                         }
                         is AntigravityStreamEvent.Completed -> {
                             finalReply = event.fullText.ifBlank { streamedTextAcc }
@@ -1821,15 +2090,17 @@ class JarvisViewModel(
                 }
             }
 
-            // If Antigravity OAuth isn't signed in or produced only fenced code without calling write_to_file,
-            // fall back cleanly to built-in Gemini code generation & persist the file directly in workspace!
+            // Fallback when Antigravity OAuth is not logged in or produced no output/tools:
+            // If it's a Browser MCP request, execute via BrowserMcp / SuperJarvis; if coding/general, generate via Gemini API Key
             if ((execMode != com.jarvisai.assistant.model.AntigravityExecutionMode.CLI_ONLY && freshToken.isBlank()) || (finalReply.isBlank() && finalTools.isEmpty())) {
                 val apiKey = secureApiKeyManager.getApiKey().trim()
                 if (apiKey.isNotBlank()) {
                     val codeSys = """
-                        You are Jarvis Antigravity Coding Engine. Generate clean, complete, production-ready code files for the user's request.
-                        Respond strictly with JSON:
-                        {"files":[{"path":"index.html","content":"..."}],"summary":"short Hinglish summary"}
+                        You are Jarvis Autonomous Coding & Task Engine inside Agentra.
+                        If the user's task asks to create or modify code/HTML/scripts/files, respond strictly with JSON:
+                        {"files":[{"path":"index.html","content":"..."}],"summary":"short Hinglish summary of what you built"}
+                        If the user's task is a deep analysis, research, or non-file request, respond with JSON:
+                        {"files":[],"summary":"complete helpful Hinglish response"}
                     """.trimIndent()
                     val codeRes = geminiApiService.generateCodeResponse(
                         apiKey = apiKey,
@@ -1841,19 +2112,27 @@ class JarvisViewModel(
                         val raw = codeRes.getOrNull().orEmpty()
                         val savedList = saveGeneratedCodePayloadToWorkspace(raw, cleanPrompt, resolvedDir)
                         createdFilePath = savedList.firstOrNull()
-                        finalReply = if (savedList.isNotEmpty()) {
-                            "✓ Code ready! File(s) saved to workspace:\n${savedList.joinToString("\n") { "• $it" }}"
-                        } else {
-                            raw
+                        val extractedSummary = runCatching {
+                            val cleaned = raw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+                            val s = cleaned.indexOf('{')
+                            val e = cleaned.lastIndexOf('}')
+                            if (s >= 0 && e > s) JSONObject(cleaned.substring(s, e + 1)).optString("summary", "") else ""
+                        }.getOrDefault("")
+                        finalReply = when {
+                            savedList.isNotEmpty() -> {
+                                val summaryLine = if (extractedSummary.isNotBlank()) "$extractedSummary\n\n" else ""
+                                "${summaryLine}✓ File(s) saved to workspace:\n${savedList.joinToString("\n") { "• $it" }}"
+                            }
+                            extractedSummary.isNotBlank() -> extractedSummary
+                            else -> raw
                         }
                     } else {
-                        finalReply = "Code generate karte waqt error aaya: ${codeRes.exceptionOrNull()?.localizedMessage}"
+                        finalReply = "Agent task execute karte waqt error aaya: ${codeRes.exceptionOrNull()?.localizedMessage}"
                     }
                 } else {
-                    finalReply = "Antigravity OAuth login ya AI Studio API Key set karein taaki main directly code files bana sakun."
+                    finalReply = "Antigravity OAuth login ya AI Studio API Key set karein taaki agent task run ho sake."
                 }
             } else {
-                // Check if Antigravity wrote files via tools or returned HTML/code in markdown fences
                 val wroteViaTool = finalTools.any {
                     it.name.contains("write", ignoreCase = true) ||
                         it.name.contains("edit", ignoreCase = true) ||
@@ -1876,13 +2155,16 @@ class JarvisViewModel(
                 }
             }
 
-            _streamingPartialResponse.value = null
-            _currentTurnThought.value = null
-            _currentTurnToolCalls.value = emptyList()
-            _isChatLoading.value = false
-            _chatAssistantStatus.value = AssistantStatus.IDLE
+            updateSessionLiveState(targetSessionId) {
+                SessionLiveState(
+                    isLoading = false,
+                    streamingPartial = null,
+                    thought = null,
+                    toolCalls = emptyList()
+                )
+            }
 
-            val persistedReply = finalReply.ifBlank { "✓ Antigravity coding task complete." }
+            val persistedReply = finalReply.ifBlank { "✓ $agentDisplayName task complete." }
             repository.insertMessage(
                 ChatMessageEntity(
                     sessionId = targetSessionId,
@@ -1896,19 +2178,41 @@ class JarvisViewModel(
                 )
             )
             ConversationContextManager.recordAssistantResponse(persistedReply)
-            ConversationContextManager.setPendingTask("Antigravity coding: $cleanPrompt", "COMPLETED")
+            ConversationContextManager.setPendingTask("$agentDisplayName: $cleanPrompt", "COMPLETED")
 
             createdFilePath?.let { path ->
                 com.jarvisai.assistant.terminal.WorkspaceSyncManager.notifyExternalChange(resolvedDir)
                 com.jarvisai.assistant.terminal.WorkspaceSyncManager.requestOpenFileInIde(path)
             }
 
-            val voiceNotice = if (createdFilePath != null) {
-                "Aapka code ready ho gaya hai! Maine Antigravity chat aur Sora IDE mein save kar ke screen open kar di hai."
+            val toolsExecutedSummary = finalTools
+                .filter { it.name != "__assistant_text__" }
+                .joinToString(", ") { "${it.name}(${it.status.name})" }
+                .take(240)
+            val cleanSummaryForVoice = persistedReply
+                .replace(Regex("```[\\s\\S]*?```"), "[code block saved]")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(600)
+
+            val liveCompletionDirective = "[BACKGROUND AGENT COMPLETED for '$cleanPrompt']: " +
+                "AGENT='$agentDisplayName', " +
+                "TOOLS_USED='${toolsExecutedSummary.ifBlank { "direct" }}', " +
+                "FILE_SAVED='${createdFilePath ?: "none"}', " +
+                "RESULT_SUMMARY='$cleanSummaryForVoice'. " +
+                "Speak a natural, concise Hinglish update to the user summarizing what the agent completed and that it is ready on screen."
+
+            liveVoiceManager.appendSystemNotice("✓ [$agentDisplayName Completed]: ${cleanSummaryForVoice.take(180)}")
+            if (liveVoiceManager.isSessionActive.value) {
+                liveVoiceManager.injectBackgroundAgentEventToLive(liveCompletionDirective)
             } else {
-                "Aapka Antigravity coding task complete ho gaya hai aur chat mein save kar diya hai."
+                val fallbackSpeech = if (createdFilePath != null) {
+                    "Aapka code ready ho gaya hai! Maine $agentDisplayName chat aur Sora IDE mein save kar ke screen open kar di hai."
+                } else {
+                    "$agentDisplayName ne aapka task complete kar liya hai: ${cleanSummaryForVoice.take(140)}"
+                }
+                liveVoiceManager.injectAssistantVoiceSpeech(fallbackSpeech)
             }
-            liveVoiceManager.injectAssistantVoiceSpeech(voiceNotice)
         }
     }
 
