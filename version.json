@@ -1,11 +1,11 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.235",
-  "version_code": 40235,
-  "tag_name": "v4.0.235",
+  "version_name": "4.0.236",
+  "version_code": 40236,
+  "tag_name": "v4.0.236",
   "channel": "stable",
   "changelog": [
-    "refactor: implement stealth browser hardening"
+    "feat(coding): expand agent orchestration tools"
   ]
 }
