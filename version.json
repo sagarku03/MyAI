@@ -1,11 +1,12 @@
 {
   "appName": "Agentra",
   "packageId": "ai.agentra",
-  "version_name": "4.0.238",
-  "version_code": 40238,
-  "tag_name": "v4.0.238",
+  "version_name": "4.0.239",
+  "version_code": 40239,
+  "tag_name": "v4.0.239",
   "channel": "stable",
   "changelog": [
+    "test: restore tool registry count assertions (14) after MCP refactor",
     "refactor: improve MCP server handling and security"
   ]
 }
