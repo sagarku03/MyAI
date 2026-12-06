@@ -10,7 +10,6 @@ pluginManagement {
         maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
         gradlePluginPortal()
-        maven("https://jitpack.io")
     }
 }
 
@@ -21,15 +20,26 @@ plugins {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
+        google {
+            content {
+                includeGroupByRegex("com\\.android.*")
+                includeGroupByRegex("com\\.google.*")
+                includeGroupByRegex("androidx.*")
+            }
+        }
         maven("https://maven-central.storage-download.googleapis.com/maven2/")
         mavenCentral()
-        maven("https://jitpack.io")
+        maven("https://jitpack.io") {
+            content {
+                includeGroupByRegex("com\\.github\\..*")
+            }
+        }
     }
 }
 
 rootProject.name = "Agentra"
 
 include(":app")
+include(":proto")
 include(":termux-am")
 project(":termux-am").projectDir = file("termux-am-build")

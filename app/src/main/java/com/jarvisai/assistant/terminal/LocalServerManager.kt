@@ -874,6 +874,9 @@ object LocalServerManager {
             // Load existing specs first so user/agent-created custom MCP servers are NEVER wiped out!
             val mergedSpecs = com.jarvisai.assistant.mcp.McpServersManager.loadConfigSpecs(appCtx)
 
+            val deviceKey = com.jarvisai.assistant.data.remote.LocalServerAuth.key(appCtx)
+            val localHeaders = if (deviceKey.isNotBlank()) mapOf("X-Device-Id" to deviceKey) else emptyMap()
+
             // Pure Streamable HTTP MCP entries (matching AntiGem): no mixed command + serverUrl
             fun buildHttpLocalSpec(name: String, url: String, existingDisabled: Boolean = false) =
                 com.jarvisai.assistant.mcp.McpServerSpec(
@@ -881,6 +884,7 @@ object LocalServerManager {
                     command = "",
                     args = emptyList(),
                     serverUrl = url,
+                    headers = localHeaders,
                     disabled = existingDisabled
                 )
 
@@ -925,12 +929,20 @@ object LocalServerManager {
                         val argsList = entry.args.map { arg ->
                             if (arg == "/data/data/com.termux/files/home" || arg == "/data/user/0/com.jarvisai") homePath else arg
                         }
+                        val entryHeaders = linkedMapOf<String, String>()
+                        if (entry.isRemote && (entry.serverUrl.startsWith("http://127.0.0.1:") || entry.serverUrl.startsWith("http://localhost:"))) {
+                            entryHeaders.putAll(localHeaders)
+                        }
+                        if (entry.authHeaderName != null) {
+                            entryHeaders[entry.authHeaderName] = prefs.getString("header_${entry.authHeaderName}", "").orEmpty()
+                        }
                         mergedSpecs[entry.id] = com.jarvisai.assistant.mcp.McpServerSpec(
                             serverName = entry.id,
                             command = if (entry.isRemote) "" else entry.command,
                             args = if (entry.isRemote) emptyList() else argsList,
                             env = entry.env.mapValues { (k, defaultVal) -> prefs.getString("env_$k", defaultVal).orEmpty() },
                             serverUrl = if (entry.isRemote) entry.serverUrl else "",
+                            headers = entryHeaders,
                             disabled = false
                         )
                     }

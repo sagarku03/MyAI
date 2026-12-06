@@ -14,14 +14,17 @@ import org.json.JSONObject
  */
 object MiniAppMcpAccess {
     /** Never reachable from a mini app: installing plugins, voice control, building and scripting other mini apps. */
-    val BLOCKED = setOf("custom_plugin_developer_mcp", "webview_extension_developer_mcp", "jarvis_mcp", "mini_app_developer_mcp")
+    val BLOCKED = setOf(
+        "custom_plugin_developer_mcp", "webview_extension_developer_mcp", "extension_developer",
+        "jarvis_mcp", "mini_app_developer_mcp", "mini_app_developer"
+    )
 
     /**
      * Servers that run commands, drive the phone or read what's in the browser. Every plugin server (extension_<id>)
      * too: plugins run with AntiGem's full access (browser tabs, cookies, files), whatever their id says.
      */
     fun isSensitive(server: String): Boolean = server == "terminal_mcp" || server == "android_automation_mcp" || server == "browser_mcp" ||
-        server == "google_flow_mcp" || server.startsWith("extension_") ||
+        server == "google_flow_mcp" || server.startsWith("extension_") || server.startsWith("ext_") ||
         listOf("terminal", "android", "browser", "shell").any { server.contains(it) }
 
     /** Servers whose reading tools are harmless but whose writing tools change what every chat, agent or app shows. */

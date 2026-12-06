@@ -1,6 +1,5 @@
 package com.jarvisai.assistant.ui.settings
 
-import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -124,9 +123,11 @@ fun McpSettingsSubScreen(
     var showAddEditDialog by remember { mutableStateOf(false) }
     var editingSpec by remember { mutableStateOf<McpServerSpec?>(null) }
     var editingOriginalName by remember { mutableStateOf<String?>(null) }
+    var dialogSaveError by remember { mutableStateOf<String?>(null) }
     var showCatalogDialog by remember { mutableStateOf(false) }
     var serverToDelete by remember { mutableStateOf<String?>(null) }
     var chooseWebViewExtension by remember { mutableStateOf(false) }
+    var showReaDialog by remember { mutableStateOf(false) }
     var toolProbeOutput by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     LaunchedEffect(Unit) {
@@ -134,8 +135,9 @@ fun McpSettingsSubScreen(
     }
 
     val deviceId = remember(context) {
-        runCatching { Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "" }.getOrDefault("")
+        com.jarvisai.assistant.data.remote.LocalServerAuth.key(context)
     }
+    val bridge = com.jarvisai.assistant.mcp.server.AndroidLocalBridgeServer
     val localBase = "http://127.0.0.1:${JarvisHubConfig.ISOLATED_MCP_PORT}"
     val browserBase = "http://127.0.0.1:${JarvisHubConfig.ISOLATED_BROWSER_MCP_PORT}"
     val deviceHeaders = remember(deviceId) {
@@ -146,19 +148,25 @@ fun McpSettingsSubScreen(
         McpServerSpec(serverName = name, serverUrl = "$base$path", headers = deviceHeaders)
 
     val netcapActive by com.jarvisai.assistant.data.netcap.NetcapFeature.active.collectAsState()
+    val reaServers = remember(servers) {
+        servers.mapNotNull { st ->
+            if (!com.jarvisai.assistant.data.rea.ReaManager.isReaCommand(st.spec.command)) null
+            else st.serverName to st.spec.env
+        }.toMap()
+    }
     val presets = remember(localBase, browserBase, deviceHeaders, netcapActive) {
         listOfNotNull(
             McpPresetTemplate("Custom Plugin MCP", "Expose tools from an extension", Icons.Outlined.Extension, AgySettingsColors.GeminiPurple, null),
-            McpPresetTemplate("Plugin Developer", "Build & inspect extensions", Icons.Outlined.DeveloperMode, AgySettingsColors.GeminiPurple, localSpec("extension_developer", localBase, "/extension_developer")),
-            McpPresetTemplate("Mini App Developer", "Manage local workspaces", Icons.Outlined.Apps, AgySettingsColors.GeminiBlue, localSpec("mini_app_developer", localBase, "/mini_app_developer")),
+            McpPresetTemplate("Plugin Developer", "Build & inspect extensions", Icons.Outlined.DeveloperMode, AgySettingsColors.GeminiPurple, localSpec(bridge.DEVELOPER_MCP_NAME, localBase, "/extension_developer")),
+            McpPresetTemplate("Mini App Developer", "Manage local workspaces", Icons.Outlined.Apps, AgySettingsColors.GeminiBlue, localSpec(bridge.MINI_APP_DEVELOPER_MCP_NAME, localBase, "/mini_app_developer")),
             McpPresetTemplate("Browser", "Control in-app Chrome tabs", Icons.Outlined.Language, AgySettingsColors.GeminiBlue, localSpec("browser_mcp", browserBase, "/browser")),
             McpPresetTemplate("Terminal", "Run commands in PTY shell", Icons.Outlined.Terminal, AgySettingsColors.QuotaGreen, localSpec("terminal_mcp", localBase, "/terminal")),
-            McpPresetTemplate("Android", "Tap, type & read phone UI", Icons.Outlined.PhoneAndroid, AgySettingsColors.AccentTeal, localSpec("android_mcp", localBase, "/android")),
-            McpPresetTemplate("Notes & To-dos", "Read & edit local notes", Icons.Outlined.EditNote, AgySettingsColors.Warning, localSpec("notes_mcp", localBase, "/notes")),
-            McpPresetTemplate("Jarvis", "5-Tier memory & controls", Icons.Outlined.RecordVoiceOver, AgySettingsColors.AccentTeal, localSpec("jarvis_mcp", localBase, "/jarvis")),
-            McpPresetTemplate("Theme", "List & switch color palettes", Icons.Outlined.Palette, AgySettingsColors.GeminiBlue, localSpec("theme_mcp", localBase, "/theme")),
-            McpPresetTemplate("Language", "Translate & switch app language", Icons.Outlined.Translate, AgySettingsColors.AccentTeal, localSpec("language_mcp", localBase, "/language")),
-            if (netcapActive) McpPresetTemplate("Network Interceptor", "Capture, inspect & mock app traffic", Icons.Outlined.Security, AgySettingsColors.Warning, localSpec("network_mcp", localBase, "/network")) else null,
+            McpPresetTemplate("Android", "Tap, type & read phone UI", Icons.Outlined.PhoneAndroid, AgySettingsColors.AccentTeal, localSpec(bridge.ANDROID_AUTOMATION_MCP_NAME, localBase, "/android")),
+            McpPresetTemplate("Notes & To-dos", "Read & edit local notes", Icons.Outlined.EditNote, AgySettingsColors.Warning, localSpec(bridge.NOTES_MCP_NAME, localBase, "/notes")),
+            McpPresetTemplate("Jarvis", "5-Tier memory & controls", Icons.Outlined.RecordVoiceOver, AgySettingsColors.AccentTeal, localSpec(bridge.JARVIS_MCP_NAME, localBase, "/jarvis")),
+            McpPresetTemplate("Theme", "List & switch color palettes", Icons.Outlined.Palette, AgySettingsColors.GeminiBlue, localSpec(bridge.THEME_MCP_NAME, localBase, "/theme")),
+            McpPresetTemplate("Language", "Translate & switch app language", Icons.Outlined.Translate, AgySettingsColors.AccentTeal, localSpec(bridge.LANGUAGE_MCP_NAME, localBase, "/language")),
+            if (netcapActive) McpPresetTemplate("Network Interceptor", "Capture, inspect & mock app traffic", Icons.Outlined.Security, AgySettingsColors.Warning, localSpec(bridge.NETWORK_MCP_NAME, localBase, "/network")) else null,
             McpPresetTemplate(
                 "Stitch",
                 "Google Stitch UI · API key",
@@ -166,7 +174,7 @@ fun McpSettingsSubScreen(
                 AgySettingsColors.AccentPink,
                 McpServerSpec(serverName = "stitch", serverUrl = "https://stitch.googleapis.com/mcp", headers = mapOf("X-Goog-Api-Key" to ""))
             ),
-            McpPresetTemplate("REA", "Reverse engineering APK", Icons.Outlined.BugReport, AgySettingsColors.AccentPink, null, onSpecialClick = onOpenRea)
+            McpPresetTemplate("REA", "Reverse engineering APK", Icons.Outlined.BugReport, AgySettingsColors.AccentPink, null, onSpecialClick = { showReaDialog = true })
         )
     }
 
@@ -224,6 +232,7 @@ fun McpSettingsSubScreen(
                             onClick = {
                                 editingSpec = null
                                 editingOriginalName = null
+                                dialogSaveError = null
                                 showAddEditDialog = true
                             },
                             shape = RoundedCornerShape(10.dp),
@@ -264,15 +273,19 @@ fun McpSettingsSubScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         rowPresets.forEach { preset ->
+                            val isRea = preset.name == "REA" && preset.spec == null
                             val existing = preset.spec?.let { ps ->
-                                servers.firstOrNull { it.serverName == ps.serverName || (ps.isRemote && it.spec.serverUrl == ps.serverUrl) }
+                                servers.firstOrNull { st ->
+                                    bridge.isSameBuiltInMcp(st.serverName, ps.serverName) ||
+                                        (ps.isRemote && st.spec.serverUrl.trimEnd('/') == ps.serverUrl.trimEnd('/'))
+                                }
                             }
                             McpPresetTile(
                                 name = preset.name,
                                 subtitle = preset.subtitle,
                                 icon = preset.icon,
                                 accent = preset.accent,
-                                added = existing != null,
+                                added = if (isRea) reaServers.isNotEmpty() else existing != null,
                                 modifier = Modifier.weight(1f).fillMaxHeight(),
                                 onClick = {
                                     when {
@@ -281,6 +294,7 @@ fun McpSettingsSubScreen(
                                         else -> {
                                             editingSpec = existing?.spec ?: preset.spec
                                             editingOriginalName = existing?.serverName
+                                            dialogSaveError = null
                                             showAddEditDialog = true
                                         }
                                     }
@@ -341,6 +355,7 @@ fun McpSettingsSubScreen(
                         onEdit = {
                             editingSpec = state.spec
                             editingOriginalName = state.serverName
+                            dialogSaveError = null
                             showAddEditDialog = true
                         },
                         onRemove = { serverToDelete = state.serverName },
@@ -390,17 +405,25 @@ fun McpSettingsSubScreen(
     if (showAddEditDialog) {
         AddEditMcpServerDialog(
             initialSpec = editingSpec,
-            onDismiss = { showAddEditDialog = false },
+            errorMessage = dialogSaveError,
+            onDismiss = {
+                dialogSaveError = null
+                showAddEditDialog = false
+            },
             onSaveSpec = { spec ->
                 scope.launch {
+                    dialogSaveError = null
                     McpServersManager.upsertServer(context, spec, editingOriginalName)
-                    showAddEditDialog = false
+                        .onSuccess { showAddEditDialog = false }
+                        .onFailure { dialogSaveError = it.message ?: "Failed to save MCP server" }
                 }
             },
             onSaveRawJson = { name, rawJson ->
                 scope.launch {
+                    dialogSaveError = null
                     McpServersManager.upsertFromRawJson(context, name, rawJson, editingOriginalName)
-                    showAddEditDialog = false
+                        .onSuccess { showAddEditDialog = false }
+                        .onFailure { dialogSaveError = it.message ?: "Invalid MCP JSON configuration" }
                 }
             }
         )
@@ -410,42 +433,48 @@ fun McpSettingsSubScreen(
         CascadeMcpCatalogDialog(onDismiss = { showCatalogDialog = false })
     }
 
-    if (chooseWebViewExtension) {
-        BrowserExtensionManager.init(context)
-        val extensions by BrowserExtensionManager.extensions.collectAsState()
-        AlertDialog(
-            onDismissRequest = { chooseWebViewExtension = false },
-            containerColor = AgySettingsColors.CardBg,
-            title = { Text("Expose Extension MCP", color = AgySettingsColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                if (extensions.isEmpty()) {
-                    Text("No browser extensions installed yet.", color = AgySettingsColors.TextSecondary, fontSize = 13.sp)
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        extensions.forEach { ext ->
-                            Surface(
-                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable {
-                                    editingSpec = localSpec("ext_${ext.id}", localBase, "/extension/${ext.id}")
-                                    editingOriginalName = null
-                                    chooseWebViewExtension = false
-                                    showAddEditDialog = true
-                                },
-                                color = AgySettingsColors.CardBgElevated,
-                                border = BorderStroke(1.dp, AgySettingsColors.CardBorder)
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    Text(ext.name, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = AgySettingsColors.TextPrimary)
-                                    Text("${ext.tools.size} MCP tool(s) · /extension/${ext.id}", fontSize = 11.sp, color = AgySettingsColors.TextSecondary)
-                                }
-                            }
-                        }
-                    }
+    if (showReaDialog) {
+        ReaServerDialog(
+            agent = "Agentra",
+            existing = reaServers,
+            takenNames = servers.map { it.serverName }.toSet(),
+            canReplace = true,
+            onDismiss = { showReaDialog = false },
+            onSave = { name, env ->
+                showReaDialog = false
+                scope.launch {
+                    McpServersManager.upsertServer(
+                        context,
+                        McpServerSpec(
+                            serverName = name,
+                            command = com.jarvisai.assistant.data.rea.ReaManager.LAUNCHER,
+                            env = env
+                        ),
+                        originalName = if (name in reaServers) name else null
+                    )
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { chooseWebViewExtension = false }) { Text("Close", color = AgySettingsColors.TextSecondary) }
+            onOpenRea = {
+                showReaDialog = false
+                onOpenRea()
             }
         )
+    }
+
+    if (chooseWebViewExtension) {
+        WebViewExtensionMcpPicker(onDismiss = { chooseWebViewExtension = false }) { ext ->
+            val srvName = BrowserExtensionManager.mcpServerName(ext.id)
+            val existing = servers.firstOrNull { it.serverName == srvName }
+            editingSpec = existing?.spec ?: McpServerSpec(
+                serverName = srvName,
+                serverUrl = BrowserExtensionManager.mcpUrl(ext.id),
+                headers = deviceHeaders
+            )
+            editingOriginalName = existing?.serverName
+            dialogSaveError = null
+            chooseWebViewExtension = false
+            showAddEditDialog = true
+        }
     }
 
     serverToDelete?.let { name ->
@@ -691,49 +720,76 @@ private fun McpConfiguredServerCard(
     }
 }
 
+private fun parseHttpHeadersText(raw: String): Map<String, String> {
+    val out = linkedMapOf<String, String>()
+    raw.lines().forEach { line ->
+        val trimmed = line.trim()
+        if (trimmed.isEmpty()) return@forEach
+        val colonIdx = trimmed.indexOf(':')
+        val eqIdx = trimmed.indexOf('=')
+        val sepIdx = when {
+            colonIdx > 0 && (eqIdx < 0 || colonIdx < eqIdx) &&
+                trimmed.substring(0, colonIdx).trim().matches(Regex("[A-Za-z0-9_-]+")) -> colonIdx
+            eqIdx > 0 -> eqIdx
+            colonIdx > 0 -> colonIdx
+            else -> -1
+        }
+        if (sepIdx > 0) {
+            val k = trimmed.substring(0, sepIdx).trim()
+            val v = trimmed.substring(sepIdx + 1).trim()
+            if (k.isNotEmpty()) out[k] = v
+        }
+    }
+    return out
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddEditMcpServerDialog(
     initialSpec: McpServerSpec?,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
     onSaveSpec: (McpServerSpec) -> Unit,
     onSaveRawJson: (String, String) -> Unit
 ) {
-    var modeTab by remember {
+    var modeTab by remember(initialSpec) {
         mutableIntStateOf(if (initialSpec?.isRemote == true) 1 else 0) // 0=Stdio, 1=SSE, 2=Raw
     }
-    var serverName by remember { mutableStateOf(initialSpec?.serverName ?: "") }
-    var command by remember { mutableStateOf(initialSpec?.command ?: "npx") }
-    var argsText by remember { mutableStateOf(initialSpec?.args?.joinToString("\n") ?: "") }
-    var envText by remember { mutableStateOf(initialSpec?.env?.entries?.joinToString("\n") { "${it.key}=${it.value}" } ?: "") }
-    var serverUrl by remember { mutableStateOf(initialSpec?.serverUrl ?: "") }
-    var headersText by remember { mutableStateOf(initialSpec?.headers?.entries?.joinToString("\n") { "${it.key}=${it.value}" } ?: "") }
-    var rawJson by remember { mutableStateOf("") }
+    var serverName by remember(initialSpec) { mutableStateOf(initialSpec?.serverName ?: "") }
+    var command by remember(initialSpec) { mutableStateOf(initialSpec?.command?.ifBlank { "npx" } ?: "npx") }
+    var argsText by remember(initialSpec) { mutableStateOf(initialSpec?.args?.joinToString("\n") ?: "") }
+    var envText by remember(initialSpec) { mutableStateOf(initialSpec?.env?.entries?.joinToString("\n") { "${it.key}=${it.value}" } ?: "") }
+    var serverUrl by remember(initialSpec) { mutableStateOf(initialSpec?.serverUrl ?: "") }
+    var headersText by remember(initialSpec) { mutableStateOf(initialSpec?.headers?.entries?.joinToString("\n") { "${it.key}: ${it.value}" } ?: "") }
+    var rawJson by remember(initialSpec) { mutableStateOf("") }
 
     fun syncToRaw(): String {
         val obj = JSONObject()
         if (modeTab == 1 || (modeTab == 2 && serverUrl.isNotBlank())) {
             obj.put("serverUrl", serverUrl.trim())
-            val hObj = JSONObject()
-            headersText.lines().forEach { l ->
-                val idx = l.indexOf('=')
-                if (idx > 0) hObj.put(l.substring(0, idx).trim(), l.substring(idx + 1).trim())
+            val hMap = parseHttpHeadersText(headersText)
+            if (hMap.isNotEmpty()) {
+                val hObj = JSONObject()
+                hMap.forEach { (k, v) -> hObj.put(k, v) }
+                obj.put("headers", hObj)
             }
-            if (hObj.length() > 0) obj.put("headers", hObj)
         } else {
             obj.put("command", command.trim())
             obj.put("args", JSONArray(argsText.lines().map { it.trim() }.filter { it.isNotEmpty() }))
             val eObj = JSONObject()
             envText.lines().forEach { l ->
                 val idx = l.indexOf('=')
-                if (idx > 0) eObj.put(l.substring(0, idx).trim(), l.substring(idx + 1).trim())
+                if (idx > 0) {
+                    val k = l.substring(0, idx).trim()
+                    if (k.isNotEmpty()) eObj.put(k, l.substring(idx + 1).trim())
+                }
             }
             if (eObj.length() > 0) obj.put("env", eObj)
         }
         return obj.toString(2)
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(initialSpec) {
         rawJson = syncToRaw()
     }
 
@@ -754,6 +810,22 @@ private fun AddEditMcpServerDialog(
                     fontWeight = FontWeight.Bold,
                     color = AgySettingsColors.TextPrimary
                 )
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = AgySettingsColors.Danger.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, AgySettingsColors.Danger.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            color = AgySettingsColors.Danger,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
 
                 SecondaryTabRow(
                     selectedTabIndex = modeTab,
@@ -847,7 +919,7 @@ private fun AddEditMcpServerDialog(
                         OutlinedTextField(
                             value = headersText,
                             onValueChange = { headersText = it },
-                            label = { Text("Headers (Key=Value, one per line)") },
+                            label = { Text("Headers (Key: Value, one per line)") },
                             minLines = 2,
                             maxLines = 4,
                             colors = OutlinedTextFieldDefaults.colors(
@@ -878,6 +950,12 @@ private fun AddEditMcpServerDialog(
                     }
                 }
 
+                val canSave = serverName.trim().isNotBlank() && when (modeTab) {
+                    0 -> command.trim().isNotBlank()
+                    1 -> serverUrl.trim().let { it.startsWith("http://") || it.startsWith("https://") }
+                    else -> rawJson.trim().startsWith("{")
+                }
+
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss) { Text("Cancel", color = AgySettingsColors.TextSecondary) }
                     Spacer(Modifier.width(8.dp))
@@ -886,21 +964,21 @@ private fun AddEditMcpServerDialog(
                             if (modeTab == 2) {
                                 onSaveRawJson(serverName.trim(), rawJson)
                             } else if (modeTab == 1) {
-                                val hMap = headersText.lines().mapNotNull { l ->
-                                    val i = l.indexOf('=')
-                                    if (i > 0) l.substring(0, i).trim() to l.substring(i + 1).trim() else null
-                                }.toMap()
+                                val hMap = parseHttpHeadersText(headersText)
                                 onSaveSpec(McpServerSpec(serverName = serverName.trim(), serverUrl = serverUrl.trim(), headers = hMap))
                             } else {
                                 val aList = argsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
                                 val eMap = envText.lines().mapNotNull { l ->
                                     val i = l.indexOf('=')
-                                    if (i > 0) l.substring(0, i).trim() to l.substring(i + 1).trim() else null
+                                    if (i > 0) {
+                                        val k = l.substring(0, i).trim()
+                                        if (k.isNotEmpty()) k to l.substring(i + 1).trim() else null
+                                    } else null
                                 }.toMap()
                                 onSaveSpec(McpServerSpec(serverName = serverName.trim(), command = command.trim(), args = aList, env = eMap))
                             }
                         },
-                        enabled = serverName.isNotBlank(),
+                        enabled = canSave,
                         colors = ButtonDefaults.buttonColors(containerColor = AgySettingsColors.Terracotta),
                         modifier = Modifier.testTag("mcp_dialog_save_btn")
                     ) {

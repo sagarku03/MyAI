@@ -39,7 +39,21 @@ class AndroidLocalBridgeServer private constructor() {
         const val NETWORK_MCP_NAME = "network_mcp"
 
         fun isDeveloperMcpName(name: String) =
-            name == DEVELOPER_MCP_NAME || name == LEGACY_DEVELOPER_MCP_NAME
+            name == DEVELOPER_MCP_NAME || name == LEGACY_DEVELOPER_MCP_NAME || name == "extension_developer"
+
+        fun canonicalBuiltInMcpKey(name: String): String = when (name.trim().lowercase()) {
+            DEVELOPER_MCP_NAME, LEGACY_DEVELOPER_MCP_NAME, "extension_developer" -> DEVELOPER_MCP_NAME
+            MINI_APP_DEVELOPER_MCP_NAME, "mini_app_developer" -> MINI_APP_DEVELOPER_MCP_NAME
+            ANDROID_AUTOMATION_MCP_NAME, "android_mcp" -> ANDROID_AUTOMATION_MCP_NAME
+            "browser_mcp", "browser-cdp", "agentra-browser-mcp", "jarvis-browser-mcp" -> "browser_mcp"
+            "agentra-android-mcp", "jarvis-android-mcp" -> "agentra-android-mcp"
+            else -> name.trim().lowercase()
+        }
+
+        fun isSameBuiltInMcp(a: String, b: String): Boolean {
+            if (a.isBlank() || b.isBlank()) return false
+            return canonicalBuiltInMcpKey(a) == canonicalBuiltInMcpKey(b)
+        }
 
         val DEFAULT_PORT: Int get() = com.jarvisai.assistant.data.remote.JarvisHubConfig.ISOLATED_MCP_PORT
         val instance: AndroidLocalBridgeServer by lazy { AndroidLocalBridgeServer() }
@@ -74,16 +88,21 @@ class AndroidLocalBridgeServer private constructor() {
     }
 
     suspend fun callMcpInProcess(context: Context, serverName: String, request: JSONObject): JSONObject? {
-        val path = when (serverName) {
-            "browser_mcp", "agentra-browser-mcp", "jarvis-browser-mcp" -> "/browser"
-            "terminal_mcp" -> "/terminal"
-            "android_mcp", "agentra-android-mcp", "jarvis-android-mcp" -> "/android"
-            "notes_mcp" -> "/notes"
-            "theme_mcp" -> "/theme"
-            "language_mcp" -> "/language"
-            "network_mcp" -> "/network"
-            "filesystem" -> "/filesystem"
-            "google_flow_mcp" -> "/flow"
+        val path = when {
+            serverName in setOf("browser_mcp", "browser-cdp", "agentra-browser-mcp", "jarvis-browser-mcp") -> "/browser"
+            serverName == "terminal_mcp" -> "/terminal"
+            serverName in setOf(ANDROID_AUTOMATION_MCP_NAME, "android_mcp", "agentra-android-mcp", "jarvis-android-mcp") -> "/android"
+            serverName == NOTES_MCP_NAME -> "/notes"
+            serverName == JARVIS_MCP_NAME -> "/jarvis"
+            serverName == THEME_MCP_NAME -> "/theme"
+            serverName == LANGUAGE_MCP_NAME -> "/language"
+            serverName == NETWORK_MCP_NAME -> "/network"
+            serverName == "filesystem" -> "/filesystem"
+            serverName == "google_flow_mcp" -> "/flow"
+            isDeveloperMcpName(serverName) -> "/extension_developer"
+            serverName == MINI_APP_DEVELOPER_MCP_NAME || serverName == "mini_app_developer" -> "/mini_app_developer"
+            serverName.startsWith("extension_") -> "/extension/${serverName.removePrefix("extension_")}"
+            serverName.startsWith("ext_") -> "/extension/${serverName.removePrefix("ext_")}"
             else -> return null
         }
         if (appContext == null) attachContextForTest(context)
@@ -627,13 +646,18 @@ class AndroidLocalBridgeServer private constructor() {
                         val isExtDevEndpoint = lowerPath.contains("extension_developer")
                         val serverName = when {
                             isBrowserEndpoint -> "browser_mcp"
-                            isExtDevEndpoint -> "custom_plugin_developer_mcp"
+                            isExtDevEndpoint -> DEVELOPER_MCP_NAME
                             lowerPath.contains("filesystem") -> "filesystem"
                             lowerPath.contains("terminal") -> "terminal_mcp"
-                            lowerPath.contains("android") -> "android_mcp"
-                            lowerPath.contains("language") -> "language_mcp"
-                            lowerPath.contains("network") -> "network_mcp"
-                            lowerPath.contains("mini_app_developer") -> "mini_app_developer_mcp"
+                            lowerPath.contains("android") -> ANDROID_AUTOMATION_MCP_NAME
+                            lowerPath.contains("notes") -> NOTES_MCP_NAME
+                            lowerPath.contains("jarvis") -> JARVIS_MCP_NAME
+                            lowerPath.contains("theme") -> THEME_MCP_NAME
+                            lowerPath.contains("language") -> LANGUAGE_MCP_NAME
+                            lowerPath.contains("network") -> NETWORK_MCP_NAME
+                            lowerPath.contains("mini_app_developer") -> MINI_APP_DEVELOPER_MCP_NAME
+                            lowerPath.contains("flow") -> "google_flow_mcp"
+                            lowerPath.contains("/extension/") -> BrowserExtensionManager.mcpServerName(decodeExtensionId(path))
                             else -> "AgentraEmbeddedMcp"
                         }
                         val res = JSONObject().apply {
@@ -807,7 +831,7 @@ class AndroidLocalBridgeServer private constructor() {
                 appendUnique(combined, seen, listMiniAppDeveloperTools())
                 combined
             }
-            clean.contains("/extension/") -> listExtensionSpecificTools(path.substringAfter("/extension/").trim('/'))
+            clean.contains("/extension/") -> listExtensionSpecificTools(decodeExtensionId(path))
             else -> {
                 val combined = JSONArray()
                 val seen = mutableSetOf<String>()
@@ -863,7 +887,7 @@ class AndroidLocalBridgeServer private constructor() {
             }
             toolName.startsWith("mini_app_") -> callMiniAppDeveloperTool(toolName, args)
             path.contains("/extension/") -> {
-                val extId = path.substringAfter("/extension/").trim('/')
+                val extId = decodeExtensionId(path)
                 val res = BrowserExtensionManager.executeTool(extId, toolName, args)
                 res.fold(
                     onSuccess = { JSONObject().put("result", it) },
@@ -1050,16 +1074,49 @@ class AndroidLocalBridgeServer private constructor() {
         }
     }
 
+    private fun decodeExtensionId(path: String): String {
+        val raw = path.substringAfter("/extension/", "").substringBefore('?').trim('/')
+        return runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+    }
+
     private fun listExtensionSpecificTools(extId: String): JSONArray {
-        val ext = BrowserExtensionManager.extensions.value.firstOrNull { it.id == extId } ?: return JSONArray()
+        val ext = BrowserExtensionManager.extensions.value.firstOrNull { it.id == extId }
         val arr = JSONArray()
-        ext.tools.forEach { toolName ->
-            arr.put(
-                JSONObject()
-                    .put("name", toolName)
-                    .put("description", "Tool '$toolName' from extension ${ext.name}")
-                    .put("inputSchema", JSONObject().put("type", "object").put("properties", JSONObject()))
-            )
+        val seen = mutableSetOf<String>()
+        if (ext != null) {
+            val manifestFile = File(ext.dirPath, "manifest.json")
+            val manifestTools = if (manifestFile.isFile) {
+                runCatching { JSONObject(manifestFile.readText()).optJSONArray("mcp_tools") }.getOrNull()
+            } else null
+            if (manifestTools != null && manifestTools.length() > 0) {
+                for (i in 0 until manifestTools.length()) {
+                    val toolObj = manifestTools.optJSONObject(i) ?: continue
+                    val tName = toolObj.optString("name").trim()
+                    if (tName.isNotBlank() && seen.add(tName)) {
+                        arr.put(toolObj)
+                    }
+                }
+            }
+            ext.tools.forEach { toolName ->
+                if (toolName.isNotBlank() && seen.add(toolName)) {
+                    arr.put(
+                        JSONObject()
+                            .put("name", toolName)
+                            .put("description", "Tool '$toolName' from extension ${ext.name}")
+                            .put("inputSchema", JSONObject().put("type", "object").put("properties", JSONObject()))
+                    )
+                }
+            }
+        }
+        if (extId == "google-flow") {
+            val flowTools = FlowMcpBridge.listTools()
+            for (i in 0 until flowTools.length()) {
+                val toolObj = flowTools.optJSONObject(i) ?: continue
+                val tName = toolObj.optString("name").trim()
+                if (tName.isNotBlank() && seen.add(tName)) {
+                    arr.put(toolObj)
+                }
+            }
         }
         return arr
     }

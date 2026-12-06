@@ -74,11 +74,17 @@ fun CascadeMcpCatalogDialog(
     var selectedReadme by remember { mutableStateOf<CascadeCatalogPlugin?>(null) }
     var feedbackMsg by remember { mutableStateOf<String?>(null) }
 
-    val configuredIds = remember(servers) { servers.map { it.serverName }.toSet() }
-    val filteredCatalog = remember(searchQuery) {
+    val netcapActive by com.jarvisai.assistant.data.netcap.NetcapFeature.active.collectAsState()
+    var feedbackIsWarning by remember { mutableStateOf(false) }
+
+    val configuredNames = remember(servers) { servers.map { it.serverName } }
+    val filteredCatalog = remember(searchQuery, netcapActive) {
+        val visible = McpServersManager.CASCADE_CATALOG.filter { plugin ->
+            plugin.id != com.jarvisai.assistant.mcp.server.AndroidLocalBridgeServer.NETWORK_MCP_NAME || netcapActive
+        }
         val q = searchQuery.trim().lowercase()
-        if (q.isBlank()) McpServersManager.CASCADE_CATALOG
-        else McpServersManager.CASCADE_CATALOG.filter {
+        if (q.isBlank()) visible
+        else visible.filter {
             it.title.lowercase().contains(q) ||
                 it.id.lowercase().contains(q) ||
                 it.description.lowercase().contains(q) ||
@@ -128,7 +134,7 @@ fun CascadeMcpCatalogDialog(
                                 color = AgySettingsColors.TextPrimary
                             )
                             Text(
-                                text = "1-click provisioning to ~/.gemini/jarvis-antigravity/mcp_config.json",
+                                text = "1-click provisioning to ~/.gemini/${com.jarvisai.assistant.data.remote.JarvisHubConfig.ISOLATED_APP_DATA_DIR}/mcp_config.json",
                                 fontSize = 11.sp,
                                 color = AgySettingsColors.TextSecondary,
                                 maxLines = 1,
@@ -173,14 +179,15 @@ fun CascadeMcpCatalogDialog(
                 )
 
                 if (!feedbackMsg.isNullOrBlank()) {
+                    val feedbackColor = if (feedbackIsWarning) AgySettingsColors.Warning else AgySettingsColors.QuotaGreen
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = AgySettingsColors.QuotaGreen.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, AgySettingsColors.QuotaGreen.copy(alpha = 0.35f))
+                        color = feedbackColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, feedbackColor.copy(alpha = 0.35f))
                     ) {
                         Text(
                             text = feedbackMsg.orEmpty(),
-                            color = AgySettingsColors.QuotaGreen,
+                            color = feedbackColor,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
@@ -199,7 +206,9 @@ fun CascadeMcpCatalogDialog(
                     contentPadding = PaddingValues(vertical = 4.dp)
                 ) {
                     items(filteredCatalog, key = { it.id }) { plugin ->
-                        val isInstalled = plugin.id in configuredIds
+                        val isInstalled = configuredNames.any {
+                            com.jarvisai.assistant.mcp.server.AndroidLocalBridgeServer.isSameBuiltInMcp(plugin.id, it)
+                        }
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
@@ -314,11 +323,27 @@ fun CascadeMcpCatalogDialog(
                                             scope.launch {
                                                 val res = McpServersManager.installCatalogPlugin(context, plugin)
                                                 feedbackMsg = res.fold(
-                                                    onSuccess = {
-                                                        onInstalled?.invoke(plugin.id)
-                                                        "Installed '${plugin.id}' (${it.tools.size} tools)"
+                                                    onSuccess = { st ->
+                                                        onInstalled?.invoke(st.serverName)
+                                                        when (st.status) {
+                                                            "NEEDS_AUTH" -> {
+                                                                feedbackIsWarning = true
+                                                                "Installed '${st.serverName}' — tap Edit Server to enter API key / token"
+                                                            }
+                                                            "ERROR" -> {
+                                                                feedbackIsWarning = true
+                                                                "Installed '${st.serverName}' — ${st.error ?: "check setup"}"
+                                                            }
+                                                            else -> {
+                                                                feedbackIsWarning = false
+                                                                "Installed '${st.serverName}' (${st.tools.size} tools)"
+                                                            }
+                                                        }
                                                     },
-                                                    onFailure = { "Error: ${it.message}" }
+                                                    onFailure = {
+                                                        feedbackIsWarning = true
+                                                        "Error: ${it.message}"
+                                                    }
                                                 )
                                             }
                                         },

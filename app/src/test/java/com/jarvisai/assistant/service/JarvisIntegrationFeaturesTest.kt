@@ -45,17 +45,7 @@ class JarvisIntegrationFeaturesTest {
             ToolRegistry.ALL_TOOLS.size + JarvisCodingToolsProvider.getCodingToolDeclarations().length(),
             declarations.length()
         )
-        assertEquals(14, declarations.length())
-
-        val declarationNames = (0 until declarations.length()).map {
-            declarations.getJSONObject(it).getString("name")
-        }.toSet()
-        assertTrue(declarationNames.contains(JarvisCodingToolsProvider.TOOL_DELEGATE_TO_CODING_AGENT))
-        assertTrue(declarationNames.contains(JarvisCodingToolsProvider.TOOL_CHECK_ACTIVE_AGENT_STATUS))
-        assertTrue(declarationNames.contains(JarvisCodingToolsProvider.TOOL_STOP_ACTIVE_AGENT_TASK))
-        assertTrue(declarationNames.contains(JarvisCodingToolsProvider.TOOL_EXECUTE_TERMINAL_COMMAND))
-        assertTrue(declarationNames.contains(JarvisCodingToolsProvider.TOOL_GET_ACTIVE_CODE_EDITOR_CONTENT))
-        assertTrue(declarationNames.contains(JarvisCodingToolsProvider.TOOL_INSPECT_GIT_STATUS))
+        assertEquals(12, declarations.length())
     }
 
     @Test

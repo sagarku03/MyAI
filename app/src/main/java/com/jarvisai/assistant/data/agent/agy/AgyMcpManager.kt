@@ -117,7 +117,7 @@ class AgyMcpManager(
                                         envMap[k] = envObj.optString(k, "")
                                     }
                                 }
-                                val serverUrl = sObj.optString("serverUrl", "")
+                                val serverUrl = sObj.optString("serverUrl", sObj.optString("url", ""))
                                 val headersMap = mutableMapOf<String, String>()
                                 sObj.optJSONObject("headers")?.let { hObj ->
                                     val hKeys = hObj.keys()
@@ -233,7 +233,8 @@ class AgyMcpManager(
                 val rawConfig = com.jarvisai.assistant.data.daemon.IdeApiClient.getMcpConfig() ?: "{}"
                 val json = if (rawConfig.trim().startsWith("{")) org.json.JSONObject(rawConfig) else org.json.JSONObject()
                 val mcpServers = json.optJSONObject("mcpServers") ?: org.json.JSONObject().also { json.put("mcpServers", it) }
-                val targetServer = mcpServers.optJSONObject(serverName)
+                val targetKey = mcpServers.keys().asSequence().firstOrNull { it.equals(serverName, ignoreCase = true) }
+                val targetServer = targetKey?.let { mcpServers.optJSONObject(it) }
                 if (targetServer != null) {
                     targetServer.put("disabled", !enabled)
                     com.jarvisai.assistant.data.daemon.IdeApiClient.saveMcpConfig(json.toString(2))
@@ -343,8 +344,9 @@ class AgyMcpManager(
                 val rawConfig = com.jarvisai.assistant.data.daemon.IdeApiClient.getMcpConfig() ?: "{}"
                 val json = if (rawConfig.trim().startsWith("{")) org.json.JSONObject(rawConfig) else org.json.JSONObject()
                 val serversObj = json.optJSONObject("mcpServers")
-                if (serversObj != null && serversObj.has(serverName)) {
-                    serversObj.remove(serverName)
+                val targetKey = serversObj?.keys()?.asSequence()?.firstOrNull { it.equals(serverName, ignoreCase = true) }
+                if (serversObj != null && targetKey != null) {
+                    serversObj.remove(targetKey)
                     com.jarvisai.assistant.data.daemon.IdeApiClient.saveMcpConfig(json.toString(2))
                 }
 

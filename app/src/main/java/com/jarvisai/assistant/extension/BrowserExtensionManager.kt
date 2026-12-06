@@ -1007,7 +1007,7 @@ object BrowserExtensionManager {
         if (extensionId == "google-flow") "google_flow_mcp" else "extension_$extensionId"
 
     fun mcpUrl(extensionId: String): String {
-        val port = AndroidLocalBridgeServer.instance.boundPort.takeIf { it > 0 } ?: 8765
+        val port = AndroidLocalBridgeServer.instance.boundPort.takeIf { it > 0 } ?: AndroidLocalBridgeServer.DEFAULT_PORT
         return "http://127.0.0.1:$port/extension/${URLEncoder.encode(extensionId, "UTF-8")}"
     }
 

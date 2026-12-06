@@ -7,7 +7,6 @@ plugins {
     alias(libs.plugins.google.devtools.ksp)
     alias(libs.plugins.secrets)
     alias(libs.plugins.google.services)
-    alias(libs.plugins.wire)
 }
 
 android {
@@ -250,6 +249,7 @@ dependencies {
     implementation(libs.jlatexmath.android)
 
     // --- Wire Protobuf & gRPC Runtime ---
+    implementation(project(":proto"))
     implementation(libs.wire.runtime)
     implementation(libs.wire.grpc.client)
     implementation(libs.kotlinx.serialization.json)
@@ -288,15 +288,6 @@ configurations.all {
     }
 }
 
-wire {
-    sourcePath {
-        srcDir("src/main/proto")
-    }
-    kotlin {
-        rpcRole = "client"
-        rpcCallStyle = "suspending"
-    }
-}
 
 // Bundles compiled am.apk from :termux-am into assets/bin/am.apk for native ai.agentra intent routing
 abstract class TermuxAmAssetTask : DefaultTask() {

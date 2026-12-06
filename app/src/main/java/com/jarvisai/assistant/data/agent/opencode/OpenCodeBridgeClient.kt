@@ -308,6 +308,9 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
         if (o.bool("success") != true) error(o.str("error") ?: "Could not change the MCP server")
     }
 
+    private fun encodedMcpName(name: String): String =
+        java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
+
     /** Adds (or replaces) a local MCP server (a command OpenCode starts) for every OpenCode chat. */
     suspend fun addLocalMcp(name: String, command: List<String>, env: Map<String, String>): Result<Unit> = runCatching {
         val body = kotlinx.serialization.json.buildJsonObject {
@@ -315,13 +318,13 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
             put("command", kotlinx.serialization.json.JsonArray(command.map { kotlinx.serialization.json.JsonPrimitive(it) }))
             if (env.isNotEmpty()) put("environment", JsonObject(env.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) }))
         }
-        val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp/$name"))
+        val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp/${encodedMcpName(name)}"))
             .put(OpenCodeJson.encodeToString(JsonElement.serializer(), body).toRequestBody(jsonType)).build())).obj()
         if (o.bool("success") != true) error(o.str("error") ?: "Could not add the MCP server")
     }
 
     suspend fun removeMcp(name: String): Result<Unit> = runCatching {
-        val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp/$name")).delete().build())).obj()
+        val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp/${encodedMcpName(name)}")).delete().build())).obj()
         if (o.bool("success") != true) error(o.str("error") ?: "Could not remove the MCP server")
     }
 
@@ -332,7 +335,7 @@ class OpenCodeBridgeClient(private val bridge: AgyBridgeService = AgyBridgeServi
             put("url", kotlinx.serialization.json.JsonPrimitive(url))
             if (headers.isNotEmpty()) put("headers", kotlinx.serialization.json.JsonObject(headers.mapValues { kotlinx.serialization.json.JsonPrimitive(it.value) }))
         }
-        val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp/$name"))
+        val o = OpenCodeJson.parseToJsonElement(execute(Request.Builder().url(url("/mcp/${encodedMcpName(name)}"))
             .put(OpenCodeJson.encodeToString(JsonElement.serializer(), body).toRequestBody(jsonType)).build())).obj()
         if (o.bool("success") != true) error(o.str("error") ?: "Could not add the MCP server")
     }

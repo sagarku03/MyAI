@@ -100,6 +100,8 @@ object McpServersManager {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val httpSessionIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     @Volatile
     private var lastContext: Context? = null
 
@@ -225,9 +227,9 @@ object McpServersManager {
                 description = "Query local `.db` SQLite databases, inspect tables, and summarize schema relations.",
                 trustLevel = "TRUSTED",
                 command = "npx",
-                args = listOf("-y", "@modelcontextprotocol/server-sqlite", "--db-path", "workspace.db"),
+                args = listOf("-y", "mcp-server-sqlite-npx", "workspace.db"),
                 category = "Databases",
-                readme = "# SQLite MCP\nPoint `--db-path` to any SQLite file inside your project directory."
+                readme = "# SQLite MCP\nUses `mcp-server-sqlite-npx` (Node.js).\nReplace `workspace.db` with the path to any SQLite file inside your workspace."
             ),
             CascadeCatalogPlugin(
                 id = "memory",
@@ -477,17 +479,50 @@ object McpServersManager {
 
     private fun resolveEmbeddedToolsImmediate(spec: McpServerSpec): List<McpToolInfo> {
         val url = spec.serverUrl.trim()
-        val isLocalEmbedded = url.startsWith("http://127.0.0.1:${JarvisHubConfig.ISOLATED_MCP_PORT}") ||
-            url.startsWith("http://127.0.0.1:${JarvisHubConfig.ISOLATED_BROWSER_MCP_PORT}") ||
-            spec.serverName in setOf("agentra-android-mcp", "agentra-browser-mcp", "jarvis-android-mcp", "jarvis-browser-mcp", "filesystem", "jarvis_mcp", "browser_mcp", "android_mcp", "language_mcp", "network_mcp")
+        val mcpPort = JarvisHubConfig.ISOLATED_MCP_PORT
+        val browserPort = JarvisHubConfig.ISOLATED_BROWSER_MCP_PORT
+        val isLocalUrl = url.startsWith("http://127.0.0.1:$mcpPort") ||
+            url.startsWith("http://localhost:$mcpPort") ||
+            url.startsWith("http://127.0.0.1:$browserPort") ||
+            url.startsWith("http://localhost:$browserPort")
+        val knownEmbeddedNames = setOf(
+            "agentra-android-mcp", "agentra-browser-mcp", "jarvis-android-mcp", "jarvis-browser-mcp",
+            "filesystem", "browser_mcp", "browser-cdp", "terminal_mcp", "android_mcp",
+            AndroidLocalBridgeServer.ANDROID_AUTOMATION_MCP_NAME,
+            AndroidLocalBridgeServer.NOTES_MCP_NAME,
+            AndroidLocalBridgeServer.JARVIS_MCP_NAME,
+            AndroidLocalBridgeServer.THEME_MCP_NAME,
+            AndroidLocalBridgeServer.LANGUAGE_MCP_NAME,
+            AndroidLocalBridgeServer.NETWORK_MCP_NAME,
+            AndroidLocalBridgeServer.DEVELOPER_MCP_NAME,
+            AndroidLocalBridgeServer.LEGACY_DEVELOPER_MCP_NAME,
+            "extension_developer",
+            AndroidLocalBridgeServer.MINI_APP_DEVELOPER_MCP_NAME,
+            "mini_app_developer",
+            "google_flow_mcp"
+        )
+        val isLocalEmbedded = isLocalUrl ||
+            (spec.isRemote && (spec.serverName in knownEmbeddedNames ||
+                spec.serverName.startsWith("extension_") ||
+                spec.serverName.startsWith("ext_")))
         if (!isLocalEmbedded) return emptyList()
 
         val path = when {
-            url.isNotBlank() -> "/" + url.substringAfter("://").substringAfter("/", "mcp")
-            spec.serverName.contains("browser") -> "/mcp/browser"
+            url.isNotBlank() -> "/" + url.substringAfter("://").substringAfter("/", "mcp").substringBefore('?')
+            spec.serverName.contains("browser") -> "/browser"
             spec.serverName == "filesystem" -> "/filesystem"
-            spec.serverName == "language_mcp" -> "/language"
-            spec.serverName == "network_mcp" -> "/network"
+            spec.serverName == "terminal_mcp" -> "/terminal"
+            spec.serverName in setOf(AndroidLocalBridgeServer.ANDROID_AUTOMATION_MCP_NAME, "android_mcp") -> "/android"
+            spec.serverName == AndroidLocalBridgeServer.NOTES_MCP_NAME -> "/notes"
+            spec.serverName == AndroidLocalBridgeServer.JARVIS_MCP_NAME -> "/jarvis"
+            spec.serverName == AndroidLocalBridgeServer.THEME_MCP_NAME -> "/theme"
+            spec.serverName == AndroidLocalBridgeServer.LANGUAGE_MCP_NAME -> "/language"
+            spec.serverName == AndroidLocalBridgeServer.NETWORK_MCP_NAME -> "/network"
+            AndroidLocalBridgeServer.isDeveloperMcpName(spec.serverName) -> "/extension_developer"
+            spec.serverName == AndroidLocalBridgeServer.MINI_APP_DEVELOPER_MCP_NAME || spec.serverName == "mini_app_developer" -> "/mini_app_developer"
+            spec.serverName == "google_flow_mcp" -> "/flow"
+            spec.serverName.startsWith("extension_") -> "/extension/${spec.serverName.removePrefix("extension_")}"
+            spec.serverName.startsWith("ext_") -> "/extension/${spec.serverName.removePrefix("ext_")}"
             else -> "/mcp"
         }
         val rawResp = AndroidLocalBridgeServer.instance.processRpcJson(
@@ -609,8 +644,9 @@ object McpServersManager {
             }
             specs[spec.serverName] = spec
             writeSpecsToDisk(context, specs)
+            notifyLocalAgyDaemonRefresh(context)
 
-            if (spec.isRemote && spec.serverUrl.contains("127.0.0.1")) {
+            if (spec.isRemote && (spec.serverUrl.contains("127.0.0.1") || spec.serverUrl.contains("localhost"))) {
                 AndroidLocalBridgeServer.instance.start(context.applicationContext)
             }
 
@@ -625,7 +661,11 @@ object McpServersManager {
                     ?: McpServerState(s.serverName, if (s.disabled) "DISABLED" else "STARTING", null, emptyList(), s)
             }
             _servers.value = list
-            _statusMessage.value = "Saved '${spec.serverName}' (${probed.tools.size} tools)"
+            _statusMessage.value = when (probed.status) {
+                "NEEDS_AUTH" -> "Saved '${spec.serverName}' — add API key / credentials in Edit Server"
+                "ERROR" -> "Saved '${spec.serverName}' (${probed.error ?: "connection pending"})"
+                else -> "Saved '${spec.serverName}' (${probed.tools.size} tools)"
+            }
             probed
         }
     }
@@ -652,6 +692,7 @@ object McpServersManager {
         val updated = existing.copy(disabled = !enabled)
         specs[serverName] = updated
         writeSpecsToDisk(context, specs)
+        notifyLocalAgyDaemonRefresh(context)
 
         val newState = if (!enabled) {
             McpServerState(serverName, "DISABLED", null, emptyList(), updated)
@@ -664,20 +705,38 @@ object McpServersManager {
 
     suspend fun deleteServer(context: Context, serverName: String) = withContext(Dispatchers.IO) {
         val specs = loadConfigSpecs(context)
-        specs.remove(serverName)
+        val removed = specs.remove(serverName)
+        if (removed != null && removed.serverUrl.isNotBlank()) {
+            httpSessionIds.remove(removed.serverUrl.trim())
+        }
         writeSpecsToDisk(context, specs)
+        notifyLocalAgyDaemonRefresh(context)
         _servers.value = _servers.value.filterNot { it.serverName == serverName }
         _statusMessage.value = "Removed '$serverName'"
     }
 
     suspend fun installCatalogPlugin(context: Context, plugin: CascadeCatalogPlugin): Result<McpServerState> {
+        val canonicalName = if (plugin.id == "browser-cdp") "browser_mcp" else plugin.id
+        val resolvedUrl = when {
+            !plugin.isRemote -> ""
+            plugin.id == "browser-cdp" -> "http://127.0.0.1:${JarvisHubConfig.ISOLATED_BROWSER_MCP_PORT}/browser"
+            else -> plugin.serverUrl
+        }
+        val headers = linkedMapOf<String, String>()
+        if (plugin.isRemote && (resolvedUrl.startsWith("http://127.0.0.1:") || resolvedUrl.startsWith("http://localhost:"))) {
+            val deviceKey = com.jarvisai.assistant.data.remote.LocalServerAuth.key(context)
+            if (deviceKey.isNotBlank()) headers["X-Device-Id"] = deviceKey
+        }
+        if (plugin.authHeaderName != null) {
+            headers[plugin.authHeaderName] = ""
+        }
         val spec = McpServerSpec(
-            serverName = plugin.id,
+            serverName = canonicalName,
             command = if (plugin.isRemote) "" else plugin.command,
             args = if (plugin.isRemote) emptyList() else plugin.args,
             env = plugin.env,
-            serverUrl = if (plugin.isRemote) plugin.serverUrl else "",
-            headers = if (plugin.authHeaderName != null) mapOf(plugin.authHeaderName to "") else emptyMap(),
+            serverUrl = resolvedUrl,
+            headers = headers,
             disabled = false
         )
         return upsertServer(context, spec)
@@ -792,12 +851,29 @@ object McpServersManager {
         }
     }
 
+    private fun hasEmptyAuthHeader(headers: Map<String, String>): String? {
+        return headers.entries.firstOrNull { (k, v) ->
+            val lk = k.lowercase()
+            val isAuth = lk.contains("key") || lk.contains("auth") || lk.contains("token") || lk.contains("secret")
+            val trimmed = v.trim()
+            isAuth && (trimmed.isBlank() || trimmed.equals("Bearer", ignoreCase = true) || trimmed.equals("Basic", ignoreCase = true))
+        }?.key
+    }
+
+    private fun hasEmptyAuthEnv(env: Map<String, String>): String? {
+        return env.entries.firstOrNull { (k, v) ->
+            val lk = k.lowercase()
+            val isAuth = lk.contains("key") || lk.contains("token") || lk.contains("secret") || lk.contains("password")
+            isAuth && v.isBlank()
+        }?.key
+    }
+
     private fun probeRemoteHttpServer(spec: McpServerSpec): McpServerState {
-        if (spec.headers.any { (k, v) -> k.contains("key", ignoreCase = true) && v.isBlank() }) {
+        hasEmptyAuthHeader(spec.headers)?.let { missingHeader ->
             return McpServerState(
                 serverName = spec.serverName,
                 status = "NEEDS_AUTH",
-                error = "API key header value is empty. Tap Edit Server to supply credentials.",
+                error = "Header '$missingHeader' is empty. Tap Edit Server to supply credentials.",
                 tools = emptyList(),
                 spec = spec
             )
@@ -813,27 +889,14 @@ object McpServersManager {
             )
         }
         return runCatching {
-            val initPayload = JSONObject().apply {
-                put("jsonrpc", "2.0")
-                put("id", rpcIdCounter.getAndIncrement())
-                put("method", "initialize")
-                put(
-                    "params",
-                    JSONObject()
-                        .put("protocolVersion", "2024-11-05")
-                        .put("capabilities", JSONObject())
-                        .put("clientInfo", JSONObject().put("name", "Agentra").put("version", "4.0"))
-                )
-            }
-            postRpcExpectingJson(spec, initPayload)
-
+            val sessionId = initializeRemoteHttpSession(spec)
             val listPayload = JSONObject().apply {
                 put("jsonrpc", "2.0")
                 put("id", rpcIdCounter.getAndIncrement())
                 put("method", "tools/list")
                 put("params", JSONObject())
             }
-            val listResp = postRpcExpectingJson(spec, listPayload)
+            val (listResp, _) = postRpcExpectingJson(spec, listPayload, sessionId)
             if (listResp.has("error")) {
                 val errMsg = listResp.optJSONObject("error")?.optString("message", "tools/list error") ?: "RPC error"
                 return McpServerState(spec.serverName, "ERROR", errMsg, emptyList(), spec)
@@ -860,11 +923,45 @@ object McpServersManager {
         }
     }
 
-    private fun postRpcExpectingJson(spec: McpServerSpec, payload: JSONObject): JSONObject {
+    private fun initializeRemoteHttpSession(spec: McpServerSpec): String? {
+        val initPayload = JSONObject().apply {
+            put("jsonrpc", "2.0")
+            put("id", rpcIdCounter.getAndIncrement())
+            put("method", "initialize")
+            put(
+                "params",
+                JSONObject()
+                    .put("protocolVersion", "2024-11-05")
+                    .put("capabilities", JSONObject())
+                    .put("clientInfo", JSONObject().put("name", "Agentra").put("version", "4.0"))
+            )
+        }
+        val (_, sessionId) = postRpcExpectingJson(spec, initPayload, sessionId = null)
+        if (!sessionId.isNullOrBlank()) {
+            httpSessionIds[spec.serverUrl.trim()] = sessionId
+        }
+        // Send notifications/initialized (best-effort; Streamable HTTP servers return 202 Accepted)
+        runCatching {
+            val notif = JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("method", "notifications/initialized")
+            postRpcExpectingJson(spec, notif, sessionId = sessionId)
+        }
+        return sessionId
+    }
+
+    private fun postRpcExpectingJson(
+        spec: McpServerSpec,
+        payload: JSONObject,
+        sessionId: String? = httpSessionIds[spec.serverUrl.trim()]
+    ): Pair<JSONObject, String?> {
         val builder = Request.Builder()
             .url(spec.serverUrl)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
+        if (!sessionId.isNullOrBlank()) {
+            builder.header("Mcp-Session-Id", sessionId)
+        }
         spec.headers.forEach { (k, v) ->
             if (k.isNotBlank() && v.isNotBlank()) builder.header(k, v)
         }
@@ -873,12 +970,13 @@ object McpServersManager {
             .build()
 
         rpcClient.newCall(req).execute().use { resp ->
+            val returnedSessionId = resp.header("Mcp-Session-Id")?.trim()?.takeIf { it.isNotBlank() } ?: sessionId
             val rawBody = resp.body?.string().orEmpty().trim()
             if (!resp.isSuccessful) {
                 error("HTTP ${resp.code}: ${rawBody.take(220).ifBlank { resp.message }}")
             }
             if (rawBody.isBlank()) {
-                return JSONObject()
+                return JSONObject() to returnedSessionId
             }
             val jsonCandidate = if (rawBody.startsWith("{")) {
                 rawBody
@@ -889,7 +987,7 @@ object McpServersManager {
                     .lastOrNull { it.startsWith("{") }
                     ?: rawBody
             }
-            return JSONObject(jsonCandidate)
+            return JSONObject(jsonCandidate) to returnedSessionId
         }
     }
 
@@ -910,7 +1008,23 @@ object McpServersManager {
                         .put("arguments", argumentsJson)
                 )
             }
-            val resp = postRpcExpectingJson(spec, payload)
+            val isLocal = spec.serverUrl.contains("127.0.0.1") || spec.serverUrl.contains("localhost")
+            val existingSession = httpSessionIds[spec.serverUrl.trim()]
+            val (resp, _) = try {
+                val sid = if (!isLocal && existingSession == null) {
+                    runCatching { initializeRemoteHttpSession(spec) }.getOrNull()
+                } else existingSession
+                postRpcExpectingJson(spec, payload, sid)
+            } catch (firstErr: Exception) {
+                val msg = firstErr.message.orEmpty()
+                if (!isLocal && (msg.contains("HTTP 400") || msg.contains("HTTP 404") || msg.contains("session", ignoreCase = true))) {
+                    httpSessionIds.remove(spec.serverUrl.trim())
+                    val freshSession = initializeRemoteHttpSession(spec)
+                    postRpcExpectingJson(spec, payload, freshSession)
+                } else {
+                    throw firstErr
+                }
+            }
             if (resp.has("error")) {
                 val errMsg = resp.optJSONObject("error")?.optString("message", "Tool execution failed") ?: "MCP error"
                 error(errMsg)
@@ -936,11 +1050,16 @@ object McpServersManager {
         val homeDir = LocalEnvironmentManager.getHomeDir(context)
         if (homeDir.exists()) pb.directory(homeDir)
         val env = pb.environment()
-        val prefixBin = File(LocalEnvironmentManager.getPrefixDir(context), "bin").absolutePath
+        val prefixDir = LocalEnvironmentManager.getPrefixDir(context)
+        val prefixBin = File(prefixDir, "bin").absolutePath
         val termuxBin = "/data/data/com.termux/files/usr/bin"
         val existingPath = env["PATH"].orEmpty()
         env["PATH"] = "$prefixBin:$termuxBin:$existingPath"
         env["HOME"] = homeDir.absolutePath
+        val termuxExecLib = File(prefixDir, "lib/libtermux-exec.so")
+        if (!env.containsKey("LD_PRELOAD") && termuxExecLib.isFile) {
+            env["LD_PRELOAD"] = termuxExecLib.absolutePath
+        }
         spec.env.forEach { (k, v) ->
             if (k.isNotBlank() && v.isNotBlank()) env[k] = v
         }
@@ -952,6 +1071,15 @@ object McpServersManager {
         spec: McpServerSpec,
         previous: McpServerState?
     ): McpServerState {
+        hasEmptyAuthEnv(spec.env)?.let { missingEnv ->
+            return McpServerState(
+                serverName = spec.serverName,
+                status = "NEEDS_AUTH",
+                error = "Environment variable '$missingEnv' is empty. Tap Edit Server to supply credentials.",
+                tools = emptyList(),
+                spec = spec
+            )
+        }
         return runCatching {
             val resolvedCmd = resolveExecutableCommand(context, spec.command)
             if (!resolvedCmd.startsWith("/") && !isCommandInSystemPath(resolvedCmd)) {
@@ -963,8 +1091,22 @@ object McpServersManager {
                     spec = spec
                 )
             }
+            val isPackageRunner = spec.command.trim().lowercase() in setOf("npx", "uvx", "bunx", "pnpm")
+            val initTimeout = if (isPackageRunner) 15_000L else 7_000L
+            val listTimeout = if (isPackageRunner) 12_000L else 7_000L
             val pb = buildStdioProcessBuilder(context, spec)
             val proc = pb.start()
+            val stderrBuf = StringBuilder()
+            val stderrThread = Thread {
+                runCatching {
+                    BufferedReader(InputStreamReader(proc.errorStream, Charsets.UTF_8)).use { er ->
+                        var line: String?
+                        while (er.readLine().also { line = it } != null) {
+                            if (stderrBuf.length < 1000) stderrBuf.appendLine(line)
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
             try {
                 val writer = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
                 val reader = BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8))
@@ -982,7 +1124,7 @@ object McpServersManager {
                 writer.newLine()
                 writer.flush()
 
-                readJsonRpcLineWithTimeout(reader, initId, timeoutMs = 5000L)
+                readJsonRpcLineWithTimeout(reader, initId, timeoutMs = initTimeout)
 
                 val notif = JSONObject()
                     .put("jsonrpc", "2.0")
@@ -1000,8 +1142,11 @@ object McpServersManager {
                 writer.newLine()
                 writer.flush()
 
-                val listResp = readJsonRpcLineWithTimeout(reader, listId, timeoutMs = 6000L)
-                    ?: error("Stdio MCP process timed out waiting for tools/list response")
+                val listResp = readJsonRpcLineWithTimeout(reader, listId, timeoutMs = listTimeout)
+                    ?: run {
+                        val errDetail = stderrBuf.toString().trim().lines().lastOrNull { it.isNotBlank() }
+                        error(if (!errDetail.isNullOrBlank()) "Stdio MCP error: $errDetail" else "Stdio MCP process timed out waiting for tools/list response")
+                    }
 
                 val toolsArr = listResp.optJSONObject("result")?.optJSONArray("tools") ?: JSONArray()
                 val tools = parseToolsArray(toolsArr)
@@ -1014,6 +1159,7 @@ object McpServersManager {
                 )
             } finally {
                 runCatching { proc.destroyForcibly() }
+                runCatching { stderrThread.join(150) }
             }
         }.getOrElse { err ->
             Log.w(TAG, "Stdio probe failed for ${spec.serverName}: ${err.message}")

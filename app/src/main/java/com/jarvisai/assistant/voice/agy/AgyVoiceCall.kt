@@ -569,31 +569,36 @@ object AgyVoiceCall {
     }
 
     private fun onServerMessage(s: Session, m: VoiceServerMessage) {
+        val voiceAudio = m.voice_audio
+        val userSpeech = m.user_speech
+        val voiceTranscript = m.voice_transcript
+        val status = m.status
+        val event = m.event
         when {
-            m.voice_audio != null -> {
+            voiceAudio != null -> {
                 s.voiceStarted = true
-                s.player.enqueue(m.voice_audio.toByteArray())
+                s.player.enqueue(voiceAudio.toByteArray())
             }
             m.clear_audio != null -> {
                 if (_state.value.agentSpeaking) note(s, "Voice stopped — you talked over")
                 s.player.clear()
             }
-            m.user_speech != null -> {
-                if (!m.user_speech.interim && m.user_speech.text.isNotBlank()) {
-                    note(s, "Heard you: \"${m.user_speech.text.trim().take(80)}\"")
+            userSpeech != null -> {
+                if (!userSpeech.interim && userSpeech.text.isNotBlank()) {
+                    note(s, "Heard you: \"${userSpeech.text.trim().take(80)}\"")
                 }
-                onUserSpeech(m.user_speech)
+                onUserSpeech(userSpeech)
             }
-            m.voice_transcript != null -> {
+            voiceTranscript != null -> {
                 if (SystemClock.elapsedRealtime() - s.lastAgentChunkAt > 1500) {
                     note(s, "The voice answers")
                 }
-                onVoiceTranscript(s, m.voice_transcript)
+                onVoiceTranscript(s, voiceTranscript)
             }
-            m.status != null -> onStatus(s, m.status)
-            m.event != null -> {
-                val attrs = m.event.attributes.entries.joinToString(", ") { "${it.key}=${it.value.take(60)}" }
-                note(s, "Event ${m.event.event_name}${if (attrs.isNotEmpty()) " ($attrs)" else ""}")
+            status != null -> onStatus(s, status)
+            event != null -> {
+                val attrs = event.attributes.entries.joinToString(", ") { "${it.key}=${it.value.take(60)}" }
+                note(s, "Event ${event.event_name}${if (attrs.isNotEmpty()) " ($attrs)" else ""}")
             }
         }
     }
@@ -658,14 +663,18 @@ object AgyVoiceCall {
         }
     }
 
-    private fun frameKind(m: VoiceServerMessage): String = when {
-        m.voice_audio != null -> "voice audio"
-        m.clear_audio != null -> "stop audio"
-        m.user_speech != null -> "your words"
-        m.voice_transcript != null -> "voice words"
-        m.status != null -> "status ${m.status.state.name.lowercase()}"
-        m.event != null -> "event ${m.event.event_name}"
-        else -> "other"
+    private fun frameKind(m: VoiceServerMessage): String {
+        val status = m.status
+        val event = m.event
+        return when {
+            m.voice_audio != null -> "voice audio"
+            m.clear_audio != null -> "stop audio"
+            m.user_speech != null -> "your words"
+            m.voice_transcript != null -> "voice words"
+            status != null -> "status ${status.state.name.lowercase()}"
+            event != null -> "event ${event.event_name}"
+            else -> "other"
+        }
     }
 
     private fun failureText(reason: FailureReason, message: String): String {

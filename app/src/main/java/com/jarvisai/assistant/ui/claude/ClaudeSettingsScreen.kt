@@ -703,7 +703,7 @@ private fun McpPage(deps: ClaudeSettingsDeps, onOpenRea: () -> Unit, onOpenReaGr
                     val isRea = p.name == "REA" && req == null
                     // The plugin developer may already be added under its old name
                     val added = if (isRea) reaServers.isNotEmpty()
-                        else req != null && servers.any { it.name == req.name || (bridge.isDeveloperMcpName(req.name) && bridge.isDeveloperMcpName(it.name)) }
+                        else req != null && servers.any { bridge.isSameBuiltInMcp(req.name, it.name) }
                     val busy = req != null && req.name in ops
                     com.jarvisai.assistant.ui.settings.McpPresetTile(
                         name = p.name,
@@ -911,16 +911,26 @@ private fun AddMcpDialog(
     onDismiss: () -> Unit,
     onAdd: (ClaudeMcpAddRequest) -> Unit
 ) {
-    var name by remember { mutableStateOf(initial.name) }
-    var transport by remember { mutableStateOf(initial.transport) }
-    var scope by remember { mutableStateOf(initial.scope) }
-    var command by remember { mutableStateOf((listOf(initial.command) + initial.args).filter { it.isNotBlank() }.joinToString(" ")) }
-    var url by remember { mutableStateOf(initial.url) }
-    var pairs by remember {
+    var name by remember(initial) { mutableStateOf(initial.name) }
+    var transport by remember(initial) { mutableStateOf(initial.transport) }
+    var scope by remember(initial) { mutableStateOf(initial.scope) }
+    var command by remember(initial) {
+        mutableStateOf(
+            (listOf(initial.command) + initial.args)
+                .filter { it.isNotBlank() }
+                .joinToString(" ") { if (it.contains(' ')) "\"$it\"" else it }
+        )
+    }
+    var url by remember(initial) { mutableStateOf(initial.url) }
+    var pairs by remember(initial) {
         mutableStateOf(
             if (initial.transport == "stdio") initial.env.entries.joinToString("\n") { "${it.key}=${it.value}" }
             else initial.headers.entries.joinToString("\n") { "${it.key}: ${it.value}" }
         )
+    }
+    val hasBlankHeaderValue = transport != "stdio" && pairs.lines().any { l ->
+        val i = l.indexOf(':')
+        i > 0 && l.substring(0, i).trim().isNotEmpty() && l.substring(i + 1).trim().isEmpty()
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -954,16 +964,33 @@ private fun AddMcpDialog(
                     OutlinedTextField(url, { url = it.trim() }, label = { Text(L.common.url) }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(pairs, { pairs = it }, label = { Text(L.claude.settings.headersNameValuePerLine) }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                    if (hasBlankHeaderValue) {
+                        Text("Fill in any blank header values (such as API keys) before connecting.", fontSize = 11.sp, color = QuotaAmber)
+                    }
                 }
             }
         },
         confirmButton = {
             Button(onClick = {
-                val parts = command.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-                val sep = if (transport == "stdio") "=" else ":"
+                val parts = mutableListOf<String>()
+                val cur = StringBuilder()
+                var quote: Char? = null
+                for (c in command.trim()) {
+                    when {
+                        quote != null && c == quote -> quote = null
+                        quote == null && (c == '"' || c == '\'') -> quote = c
+                        quote == null && c.isWhitespace() -> if (cur.isNotEmpty()) { parts.add(cur.toString()); cur.setLength(0) }
+                        else -> cur.append(c)
+                    }
+                }
+                if (cur.isNotEmpty()) parts.add(cur.toString())
+                val sep = if (transport == "stdio") '=' else ':'
                 val map = pairs.lines().mapNotNull { line ->
                     val i = line.indexOf(sep)
-                    if (i <= 0) null else line.substring(0, i).trim() to line.substring(i + 1).trim()
+                    if (i <= 0) null else {
+                        val k = line.substring(0, i).trim()
+                        if (k.isEmpty()) null else k to line.substring(i + 1).trim()
+                    }
                 }.toMap()
                 onAdd(
                     ClaudeMcpAddRequest(
@@ -974,7 +1001,7 @@ private fun AddMcpDialog(
                         cwd = cwd.orEmpty()
                     )
                 )
-            }, enabled = name.isNotBlank() && (if (transport == "stdio") command.isNotBlank() else url.isNotBlank()),
+            }, enabled = name.isNotBlank() && (if (transport == "stdio") command.isNotBlank() else url.trim().let { it.startsWith("http://") || it.startsWith("https://") }),
                 colors = ButtonDefaults.buttonColors(containerColor = ClaudeAccent)) { Text(L.common.add) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(L.common.cancel) } }

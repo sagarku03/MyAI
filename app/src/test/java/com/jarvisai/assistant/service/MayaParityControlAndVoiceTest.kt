@@ -130,15 +130,13 @@ class MayaParityControlAndVoiceTest {
     @Test
     fun toolRegistry_keepsBaseTestsGreenAndExposesInteractiveToolsToLiveVoice() {
         assertEquals(8, ToolRegistry.ALL_TOOLS.size)
-        assertEquals(14, ToolRegistry.buildDeclarationsJsonArray().length())
+        assertEquals(12, ToolRegistry.buildDeclarationsJsonArray().length())
 
         val liveArray = ToolRegistry.buildLiveVoiceDeclarationsJsonArray(
             includeNonBlockingBehavior = true,
             includeInteractiveScreenTools = true
         )
         val liveNames = (0 until liveArray.length()).map { liveArray.getJSONObject(it).getString("name") }.toSet()
-        assertTrue(liveNames.contains(JarvisCodingToolsProvider.TOOL_CHECK_ACTIVE_AGENT_STATUS))
-        assertTrue(liveNames.contains(JarvisCodingToolsProvider.TOOL_STOP_ACTIVE_AGENT_TASK))
         assertTrue(liveNames.contains(ToolRegistry.TOOL_READ_SCREEN_ELEMENTS))
         assertTrue(liveNames.contains(ToolRegistry.TOOL_TAP_ELEMENT))
         assertTrue(liveNames.contains(ToolRegistry.TOOL_TAP_TEXT))

@@ -94,10 +94,15 @@ private class OpenCodeMcpPreset(val name: String, val subtitle: String, val icon
 
 private fun lines(map: Map<String, String>) = map.entries.joinToString("\n") { "${it.key}: ${it.value}" }
 
-/** "Key: value" / "KEY=value" lines → map (blank lines skipped). */
+/** "Key: value" / "KEY=value" lines → map (blank lines and blank keys skipped). */
 private fun parsePairs(text: String, sep: Char): Map<String, String> =
-    text.lines().map { it.trim() }.filter { it.isNotEmpty() && it.contains(sep) }
-        .associate { it.substringBefore(sep).trim() to it.substringAfter(sep).trim() }
+    text.lines().map { it.trim() }.mapNotNull { line ->
+        val idx = line.indexOf(sep)
+        if (idx <= 0) null else {
+            val k = line.substring(0, idx).trim()
+            if (k.isEmpty()) null else k to line.substring(idx + 1).trim()
+        }
+    }.toMap()
 
 /** A command line → its words (quotes keep spaces together). */
 private fun splitCommand(text: String): List<String> {
@@ -218,7 +223,7 @@ fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, on
                         val name = d?.name.orEmpty()
                         val isRea = p.name == "REA" && d == null
                         val added = if (isRea) reaServers.isNotEmpty()
-                            else name.isNotBlank() && servers.any { it.name == name || (bridge.isDeveloperMcpName(name) && bridge.isDeveloperMcpName(it.name)) }
+                            else name.isNotBlank() && servers.any { bridge.isSameBuiltInMcp(name, it.name) }
                         com.jarvisai.assistant.ui.settings.McpPresetTile(
                             name = p.name, subtitle = p.subtitle, icon = p.icon, accent = p.accent,
                             added = added, addedLabel = L.common.added,
@@ -331,10 +336,11 @@ fun OpenCodeMcpPage(backend: OpenCodeChatBackend, onOpenRea: () -> Unit = {}, on
 
 @Composable
 private fun McpServerDialog(initial: McpDraft, onDismiss: () -> Unit, onSave: (McpDraft, () -> Unit) -> Unit) {
-    var d by remember { mutableStateOf(initial) }
-    var saving by remember { mutableStateOf(false) }
+    var d by remember(initial) { mutableStateOf(initial) }
+    var saving by remember(initial) { mutableStateOf(false) }
     val nameOk = Regex("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$").matches(d.name.trim())
     val ok = nameOk && if (d.remote) d.url.trim().let { it.startsWith("http://") || it.startsWith("https://") } else splitCommand(d.command).isNotEmpty()
+    val hasBlankHeader = d.remote && parsePairs(d.headers, ':').any { (_, v) -> v.isBlank() }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial.isNew) L.opencode.mcp.addAnMcpServer else L.opencode.mcp.editName(initial.name), fontWeight = FontWeight.Bold) },
@@ -356,6 +362,10 @@ private fun McpServerDialog(initial: McpDraft, onDismiss: () -> Unit, onSave: (M
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(d.headers, { d = d.copy(headers = it) }, label = { Text(L.opencode.mcp.headersOnePerLineNameValue) },
                         minLines = 2, modifier = Modifier.fillMaxWidth())
+                    if (hasBlankHeader) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("Fill in blank header values (such as API keys) before saving.", fontSize = 11.sp, color = com.jarvisai.assistant.theme.AppColors.warning)
+                    }
                 } else {
                     OutlinedTextField(d.command, { d = d.copy(command = it) }, label = { Text(L.common.command) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                         placeholder = { Text("npx -y @modelcontextprotocol/server-filesystem ~/projects") })

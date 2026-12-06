@@ -1350,6 +1350,9 @@ class TrajectoryEngine {
                 val inlineBytes = genImg?.generated_media?.inline_data
                 val imageBase64 = genImg?.generated_image?.base64_data?.takeIf { it.isNotBlank() } ?: ""
 
+                val mediaUri = genImg?.generated_media?.uri
+                val imageUri = genImg?.generated_image?.uri
+
                 // the picture is kept as a file (the card shows file:// images); a data uri only if it cannot be stored
                 output = when {
                     inlineBytes != null && inlineBytes.size > 0 -> {
@@ -1362,12 +1365,8 @@ class TrajectoryEngine {
                         val mime = genImg?.generated_image?.mime_type?.takeIf { it.isNotBlank() } ?: "image/png"
                         com.jarvisai.assistant.data.media.InlineMediaStore.storedDataUri("data:$mime;base64,$imageBase64")
                     }
-                    genImg?.generated_media?.uri?.isNotBlank() == true -> {
-                        genImg.generated_media.uri
-                    }
-                    genImg?.generated_image?.uri?.isNotBlank() == true -> {
-                        genImg.generated_image.uri
-                    }
+                    !mediaUri.isNullOrBlank() -> mediaUri
+                    !imageUri.isNullOrBlank() -> imageUri
                     else -> ""
                 }
             }
